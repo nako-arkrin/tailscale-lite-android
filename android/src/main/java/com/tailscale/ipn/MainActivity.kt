@@ -309,9 +309,10 @@ class MainActivity : ComponentActivity() {
           setText(R.string.lite_vpn_switch)
           setSwitchPadding(dp(12))
           visibility = View.GONE
-          setOnClickListener {
-            if (isChecked) mayRequestPermission = true
-            app.setLiteVpnEnabled(isChecked)
+          setOnCheckedChangeListener { _, checked ->
+            if (checked == app.liteVpnEnabled.value) return@setOnCheckedChangeListener
+            if (checked) mayRequestPermission = true
+            app.setLiteVpnEnabled(checked)
             render()
           }
         }
