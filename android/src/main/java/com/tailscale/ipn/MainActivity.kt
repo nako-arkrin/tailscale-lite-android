@@ -81,7 +81,6 @@ class MainActivity : ComponentActivity() {
   private fun render() {
     val (state, url, self) = app.liteSession.snapshot.value
     val permission = VpnService.prepare(this)
-    action.visibility = View.GONE
     details.text = ""
     showQr(if (permission == null && state == Ipn.State.NeedsLogin) url else null)
 
@@ -122,13 +121,17 @@ class MainActivity : ComponentActivity() {
       if (url != null) {
         loginTimeout?.cancel()
         details.text = url
+        action.visibility = View.GONE
       } else if (loginFailed || loggedOutHere) {
         showAction(R.string.lite_sign_in) { startLogin() }
       } else if (!loginRequested && !loggingOut) {
         startLogin()
+      } else {
+        action.visibility = View.GONE
       }
     } else {
       status.setText(liteStatusMessage(state, false))
+      action.visibility = View.GONE
     }
   }
 
