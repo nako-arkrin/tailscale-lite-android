@@ -11,6 +11,7 @@
     <string name="lite_waiting_for_qr">Getting sign-in QR code…</string>
     <string name="lite_scan_qr">Scan to sign in</string>
     <string name="lite_qr_retry">Could not get a login code. Check the network and try again.</string>
+    <string name="lite_offline">Offline. Reconnect this device to finish signing in.</string>
     <string name="lite_sign_in">Get sign-in QR code</string>
     <string name="none">None</string>
     <string name="connect">Connect</string>

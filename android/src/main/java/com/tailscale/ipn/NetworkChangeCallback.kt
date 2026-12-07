@@ -11,6 +11,8 @@ import android.util.Log
 import com.tailscale.ipn.util.TSLog
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import libtailscale.Libtailscale
 
 internal data class NetworkCandidate<T>(
@@ -55,6 +57,8 @@ object NetworkChangeCallback {
   // All currently active non-VPN networks we know about.
   private val activeNetworks = mutableMapOf<Network, NetworkInfo>()
   private var lastPublishedNetwork: PublishedNetwork? = null
+  private val _networkAvailable = MutableStateFlow(false)
+  val networkAvailable = _networkAvailable.asStateFlow()
 
   // Cached chosen default network for outbound sockets.
   @Volatile
@@ -184,6 +188,7 @@ object NetworkChangeCallback {
     val newNetwork = pickDefaultNetwork()
 
     cachedDefaultNetwork = newNetwork
+    _networkAvailable.value = newNetwork != null
 
     val info = if (newNetwork != null) activeNetworks[newNetwork] else null
     cachedDefaultNetworkInfo = info

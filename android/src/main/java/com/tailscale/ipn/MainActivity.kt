@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
   private val app by lazy { App.get() }
   private lateinit var status: TextView
+  private lateinit var offlineWarning: TextView
   private lateinit var details: TextView
   private lateinit var qr: ImageView
   private lateinit var action: Button
@@ -65,7 +66,13 @@ class MainActivity : ComponentActivity() {
     buildScreen()
     lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.RESUMED) {
-        combine(app.liteSession.snapshot, app.liteSession.vpnActive) { _, _ -> Unit }
+        combine(
+                app.liteSession.snapshot,
+                app.liteSession.vpnActive,
+                NetworkChangeCallback.networkAvailable,
+            ) { _, _, _ ->
+              Unit
+            }
             .collect { render() }
       }
     }
@@ -82,6 +89,10 @@ class MainActivity : ComponentActivity() {
     val (state, url, self) = app.liteSession.snapshot.value
     details.text = ""
     showQr(if (state == Ipn.State.NeedsLogin) url else null)
+    offlineWarning.visibility =
+        if (liteShowsOfflineWarning(state, NetworkChangeCallback.networkAvailable.value))
+            View.VISIBLE
+        else View.GONE
 
     if (state.hasLiteSession()) {
       loginRequested = false
@@ -150,7 +161,8 @@ class MainActivity : ComponentActivity() {
     loginFailed = false
     status.setText(R.string.lite_waiting_for_qr)
     action.visibility = View.GONE
-    LoginActionsDataSourceImpl(startForegroundService = false).login(app.applicationScope) { result ->
+    LoginActionsDataSourceImpl(startForegroundService = false).login(app.applicationScope) { result
+      ->
       if (result.isFailure) {
         lifecycleScope.launch { handleLoginTimeout() }
       }
@@ -228,6 +240,14 @@ class MainActivity : ComponentActivity() {
           textSize = 24f
           setText(R.string.lite_starting)
         }
+    offlineWarning =
+        TextView(this).apply {
+          gravity = Gravity.CENTER
+          textSize = 17f
+          accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+          visibility = View.GONE
+          setText(R.string.lite_offline)
+        }
     qr =
         ImageView(this).apply {
           contentDescription = getString(R.string.lite_scan_qr)
@@ -244,6 +264,7 @@ class MainActivity : ComponentActivity() {
     val screen = resources.configuration
     val qrSize = dp(liteQrSizeDp(screen.screenWidthDp, screen.screenHeightDp))
     content.addView(status, MATCH_PARENT, WRAP_CONTENT)
+    content.addView(offlineWarning, MATCH_PARENT, WRAP_CONTENT)
     content.addView(qr, LinearLayout.LayoutParams(qrSize, qrSize).apply { topMargin = dp(12) })
     content.addView(details, MATCH_PARENT, WRAP_CONTENT)
     content.addView(action, WRAP_CONTENT, WRAP_CONTENT)
@@ -260,6 +281,9 @@ class MainActivity : ComponentActivity() {
 
 internal fun liteQrSizeDp(width: Int, height: Int): Int =
     minOf(320, width - 32, height * 3 / 5).coerceAtLeast(1)
+
+internal fun liteShowsOfflineWarning(state: Ipn.State, networkAvailable: Boolean): Boolean =
+    state == Ipn.State.NeedsLogin && !networkAvailable
 
 internal fun deviceDetails(status: IpnState.Status?): String {
   val device = status?.Self ?: return ""

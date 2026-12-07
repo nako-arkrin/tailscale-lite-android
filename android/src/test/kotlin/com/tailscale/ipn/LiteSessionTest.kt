@@ -62,6 +62,13 @@ class LiteSessionTest {
   }
 
   @Test
+  fun showsOfflineWarningDuringSignInUntilNetworkReturns() {
+    assertTrue(liteShowsOfflineWarning(Ipn.State.NeedsLogin, networkAvailable = false))
+    assertFalse(liteShowsOfflineWarning(Ipn.State.NeedsLogin, networkAvailable = true))
+    assertFalse(liteShowsOfflineWarning(Ipn.State.Running, networkAvailable = false))
+  }
+
+  @Test
   fun selfRenameUpdatesDisplayedDeviceWithoutChangingConnectionState() {
     val json = Json { ignoreUnknownKeys = true }
     val initial =
