@@ -13,6 +13,8 @@ import (
 	"tailscale.com/syncs"
 )
 
+const defaultMTU = 1280 // minimalMTU from wgengine/userspace.go
+
 // multiTUN implements a tun.Device that supports multiple
 // underlying devices. This is necessary because Android VPN devices
 // have static configurations and wgengine.NewUserspaceEngine
@@ -55,6 +57,21 @@ type tunDevice struct {
 	closeDone chan error
 	// readDone is notified when the read goroutine is done.
 	readDone chan struct{}
+	// Only the dispatcher starts writers or stops devices.
+	writerStarted bool
+}
+
+func (dev *tunDevice) stop() error {
+	select {
+	case <-dev.close:
+		return nil
+	default:
+		close(dev.close)
+	}
+	if !dev.writerStarted {
+		return dev.dev.Close()
+	}
+	return nil
 }
 
 type readRequest struct {
@@ -118,9 +135,34 @@ func (d *multiTUN) run() {
 	var readDone chan struct{}
 	// runDone is the closeDone channel of the device being written to.
 	var runDone chan error
+	startWriter := func(dev *tunDevice) {
+		dev.writerStarted = true
+		runDone = dev.closeDone
+		go d.runDevice(dev)
+	}
+	stopDevices := func() (err error) {
+		for _, dev := range devices {
+			if closeErr := dev.stop(); closeErr != nil {
+				err = closeErr
+			}
+		}
+		if runDone != nil {
+			if closeErr := <-runDone; closeErr != nil {
+				err = closeErr
+			}
+			runDone = nil
+		}
+		if readDone != nil {
+			<-readDone
+			readDone = nil
+		}
+		devices = nil
+		return err
+	}
 	for {
 		select {
 		case <-readDone:
+			readDone = nil
 			// The oldest device has reached EOF, replace it.
 			n := copy(devices, devices[1:])
 			devices = devices[:n]
@@ -131,35 +173,25 @@ func (d *multiTUN) run() {
 				go d.readFrom(dev)
 			}
 		case <-runDone:
+			runDone = nil
 			// A device completed runDevice, replace it.
 			if len(devices) > 0 {
 				dev := devices[len(devices)-1]
-				runDone = dev.closeDone
-				go d.runDevice(dev)
-			}
-		case <-d.shutdowns:
-			// Shut down all devices.
-			for _, dev := range devices {
-				close(dev.close)
-				<-dev.closeDone
-				<-dev.readDone
-			}
-			devices = nil
-			d.shutdownDone <- struct{}{}
-		case <-d.close:
-			var derr error
-			for _, dev := range devices {
-				if err := <-dev.closeDone; err != nil {
-					derr = err
+				if !dev.writerStarted {
+					startWriter(dev)
 				}
 			}
-			d.closeErr <- derr
+		case <-d.shutdowns:
+			_ = stopDevices()
+			d.shutdownDone <- struct{}{}
+		case <-d.close:
+			d.closeErr <- stopDevices()
 			return
 		case dev := <-d.devices:
 			if len(devices) > 0 {
 				// Ask the most recent device to stop.
 				prev := devices[len(devices)-1]
-				close(prev.close)
+				_ = prev.stop()
 			}
 			wrap := &tunDevice{
 				dev:       dev,
@@ -171,8 +203,9 @@ func (d *multiTUN) run() {
 				// Start using this first device.
 				readDone = wrap.readDone
 				go d.readFrom(wrap)
-				runDone = wrap.closeDone
-				go d.runDevice(wrap)
+			}
+			if runDone == nil {
+				startWriter(wrap)
 			}
 			devices = append(devices, wrap)
 		case m := <-d.mtus:
@@ -221,6 +254,8 @@ func (d *multiTUN) readFrom(dev *tunDevice) {
 			if stop {
 				return
 			}
+		case <-dev.close:
+			return
 		case <-d.close:
 			return
 		}
