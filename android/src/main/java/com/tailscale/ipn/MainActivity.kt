@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
   private lateinit var details: TextView
   private lateinit var qr: ImageView
   private lateinit var action: Button
+  private lateinit var logoutAction: Button
   private var qrUrl: String? = null
   private var waitingForPermission = false
   private var mayRequestPermission = true
@@ -87,6 +88,9 @@ class MainActivity : ComponentActivity() {
 
   private fun render() {
     val (state, url, self) = app.liteSession.snapshot.value
+    val signedIn = state.hasLiteSession()
+    logoutAction.visibility = if (signedIn) View.VISIBLE else View.GONE
+    logoutAction.isEnabled = !loggingOut
     details.text = ""
     showQr(if (state == Ipn.State.NeedsLogin) url else null)
     offlineWarning.visibility =
@@ -94,20 +98,24 @@ class MainActivity : ComponentActivity() {
             View.VISIBLE
         else View.GONE
 
-    if (state.hasLiteSession()) {
+    if (signedIn) {
       loginRequested = false
       loginFailed = false
       loginTimeout?.cancel()
+      details.text = deviceDetails(self)
       val permission = VpnService.prepare(this)
       if (permission != null) {
         vpnStarted = false
-        status.setText(R.string.vpn_permission_needed)
-        showAction(R.string.connect_to_vpn, enabled = !waitingForPermission) {
+        status.setText(if (logoutFailed) R.string.logout_failed else R.string.vpn_permission_needed)
+        showAction(R.string.connect_to_vpn, enabled = !waitingForPermission && !loggingOut) {
           if (!waitingForPermission) requestVpnPermission(permission)
         }
-        if (mayRequestPermission && !waitingForPermission) requestVpnPermission(permission)
+        if (mayRequestPermission && !waitingForPermission && !loggingOut) {
+          requestVpnPermission(permission)
+        }
         return
       }
+      action.visibility = View.GONE
       if (!vpnStarted && !loggingOut) {
         vpnStarted = true
         app.startVPN()
@@ -116,8 +124,6 @@ class MainActivity : ComponentActivity() {
           if (logoutFailed) R.string.logout_failed
           else liteStatusMessage(state, app.liteSession.vpnActive.value),
       )
-      details.text = deviceDetails(self)
-      showAction(R.string.log_out, enabled = !loggingOut) { logout() }
     } else if (state == Ipn.State.NeedsLogin) {
       vpnStarted = false
       status.setText(
@@ -187,6 +193,7 @@ class MainActivity : ComponentActivity() {
     logoutFailed = false
     loggedOutHere = true
     action.isEnabled = false
+    logoutAction.isEnabled = false
     Client(app.applicationScope).logout { result ->
       if (result.isSuccess) {
         app.rememberVpnSession(false)
@@ -261,6 +268,12 @@ class MainActivity : ComponentActivity() {
           setTextIsSelectable(true)
         }
     action = Button(this).apply { visibility = View.GONE }
+    logoutAction =
+        Button(this).apply {
+          setText(R.string.log_out)
+          setOnClickListener { logout() }
+          visibility = View.GONE
+        }
     val screen = resources.configuration
     val qrSize = dp(liteQrSizeDp(screen.screenWidthDp, screen.screenHeightDp))
     content.addView(status, MATCH_PARENT, WRAP_CONTENT)
@@ -268,6 +281,7 @@ class MainActivity : ComponentActivity() {
     content.addView(qr, LinearLayout.LayoutParams(qrSize, qrSize).apply { topMargin = dp(12) })
     content.addView(details, MATCH_PARENT, WRAP_CONTENT)
     content.addView(action, WRAP_CONTENT, WRAP_CONTENT)
+    content.addView(logoutAction, WRAP_CONTENT, WRAP_CONTENT)
     setContentView(
         ScrollView(this).apply {
           isFillViewport = true
