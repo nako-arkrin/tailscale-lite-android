@@ -3,12 +3,38 @@
     native <methods>;
 }
 
-# Keep Tailscale classes for debuggability, but especially
-# keep the classes with syspolicy MDM keys, some of which
-# get used only by the Go backend. (The second rule is redundant,
-# but explicit.)
--keep class com.tailscale.ipn.** { *; }
--keep class com.tailscale.ipn.mdm.** { *; }
+# gomobile's consumer rules keep its generated JNI classes and interfaces.
+-keepclassmembers class * implements libtailscale.AppContext {
+    public *** getInstallSource(...);
+    public *** shouldUseGoogleDNSFallback(...);
+    public *** log(...);
+    public *** encryptToPref(...);
+    public *** decryptFromPref(...);
+    public *** getStateStoreKeysJSON(...);
+    public *** getDeviceName(...);
+    public *** getOSVersion(...);
+    public *** getSDKInt(...);
+    public *** isChromeOS(...);
+    public *** isClientLoggingEnabled(...);
+    public *** getInterfacesAsJson(...);
+    public *** getSyspolicy*(...);
+    public *** hardwareAttestation*(...);
+    public *** bindSocketToNetwork(...);
+    public *** getUserCACertsPEM(...);
+}
+-keepclassmembers class * implements libtailscale.IPNService {
+    public *** id(...);
+    public *** updateVpnStatus(...);
+    public *** close(...);
+    public *** disconnectVPN(...);
+    public *** newBuilder(...);
+}
+-keepclassmembers class * implements libtailscale.NotificationCallback {
+    public *** onNotify(...);
+}
+-keepclassmembers class * implements libtailscale.VPNServiceBuilder { public <methods>; }
+-keepclassmembers class * implements libtailscale.ParcelFileDescriptor { public <methods>; }
+-keepclassmembers class * implements libtailscale.InputStream { public <methods>; }
 
 # Keep specific classes from Tink library
 -keep class com.google.crypto.tink.** { *; }

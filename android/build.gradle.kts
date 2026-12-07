@@ -20,8 +20,10 @@ android {
   compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
 
   defaultConfig {
+    applicationId = "com.arkrin.tailscalelite"
     minSdk = 26
     targetSdk = providers.gradleProperty("androidApiLevel").get().toInt()
+    ndk { abiFilters += setOf("armeabi-v7a", "arm64-v8a") }
 
     versionCode = computeVersionCode()
     versionName = getVersionProperty("VERSION_LONG")
@@ -40,6 +42,7 @@ android {
   }
 
   lint { warningsAsErrors = true }
+  packaging { jniLibs.useLegacyPackaging = true }
 
   buildFeatures {
     buildConfig = true
@@ -82,12 +85,11 @@ dependencies {
   implementation(libs.kotlin.stdlib)
   implementation(libs.kotlin.reflect)
 
-  // Compose dependencies.
+  // Compose dependencies used by upstream source retained for reference and unit tests.
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons)
   implementation(libs.androidx.compose.ui)
-  debugImplementation(libs.androidx.compose.ui.tooling)
   implementation(libs.androidx.compose.ui.toolingPreview)
   implementation(libs.androidx.lifecycle.viewmodel.ktx)
   implementation(libs.androidx.lifecycle.runtime.compose)

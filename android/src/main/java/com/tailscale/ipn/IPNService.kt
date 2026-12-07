@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 package com.tailscale.ipn
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,12 +13,13 @@ import android.os.Build
 import android.system.OsConstants
 import com.tailscale.ipn.mdm.MDMSettings
 import com.tailscale.ipn.ui.model.Ipn
-import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.util.TSLog
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import libtailscale.Libtailscale
 
@@ -24,15 +27,16 @@ open class IPNService : VpnService(), libtailscale.IPNService {
   private val TAG = "IPNService"
   private val randomID: String = UUID.randomUUID().toString()
   private lateinit var app: App
-  val scope = CoroutineScope(Dispatchers.IO)
+  val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
   private var closed = false
+  private var foreground = false
 
   override fun id(): String {
     return randomID
   }
 
   override fun updateVpnStatus(status: Boolean) {
-    app.getAppScopedViewModel().setVpnActive(status)
+    app.liteSession.vpnActive.value = status
   }
 
   override fun onCreate() {
@@ -43,68 +47,73 @@ open class IPNService : VpnService(), libtailscale.IPNService {
     NetworkChangeCallback.setUnderlyingNetworkListener { network ->
       updateUnderlyingNetwork(network)
     }
+    scope.launch {
+      combine(app.liteSession.snapshot, app.liteSession.vpnActive) { snapshot, active ->
+            notification(snapshot.state, active)
+          }
+          .collect {
+            if (foreground) {
+              getSystemService(NotificationManager::class.java)
+                  .notify(UninitializedApp.STATUS_NOTIFICATION_ID, it)
+            }
+          }
+    }
   }
 
-  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
-      when (intent?.action) {
-        ACTION_STOP_VPN -> {
-          app.setWantRunning(false)
-          close()
-          START_NOT_STICKY
-        }
-        ACTION_RESTART_VPN -> {
-          app.setWantRunning(false) {
-            close()
-            app.startVPN()
-          }
-          START_NOT_STICKY
-        }
-        ACTION_START_FOREGROUND_ONLY -> {
-          // Start the foreground service notification without creating a VPN tunnel.
-          // This is used during interactive login so that Android does not freeze the process
-          // or restrict network access while the user completes auth in the browser.
-          showForegroundNotification()
-          START_NOT_STICKY
-        }
-        ACTION_START_VPN -> {
-          showForegroundNotification()
-          app.setWantRunning(true)
-          Libtailscale.requestVPN(this)
-          START_STICKY
-        }
-        "android.net.VpnService" -> {
-          // This means we were started by Android due to Always On VPN.
-          // We show a non-foreground notification because we weren't
-          // started as a foreground service.
-          scope.launch {
-            // Collect the first value of hideDisconnectAction asynchronously.
-            val hideDisconnectAction = MDMSettings.forceEnabled.flow.first()
-            val exitNodeName =
-                UninitializedApp.getExitNodeName(Notifier.prefs.value, Notifier.netmap.value)
-            app.notifyStatus(true, hideDisconnectAction.value, exitNodeName)
-          }
-          app.setWantRunning(true)
-          Libtailscale.requestVPN(this)
-          START_STICKY
-        }
-        else -> {
-          // This means that we were restarted after the service was killed
-          // (potentially due to OOM).
-          if (UninitializedApp.get().isAbleToStartVPN()) {
-            showForegroundNotification()
-            App.get()
-            Libtailscale.requestVPN(this)
-            START_STICKY
-          } else {
-            START_NOT_STICKY
-          }
-        }
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    val action = intent?.action
+    return when (action) {
+      ACTION_STOP_VPN -> {
+        app.setWantRunning(false)
+        close()
+        START_NOT_STICKY
       }
+      ACTION_RESTART_VPN -> {
+        app.setWantRunning(false) {
+          close()
+          app.startVPN()
+        }
+        START_NOT_STICKY
+      }
+      ACTION_START_FOREGROUND_ONLY -> {
+        attachVpn(startBackend = false)
+      }
+      ACTION_START_VPN,
+      "android.net.VpnService" -> {
+        attachVpn(startBackend = true)
+      }
+      null -> {
+        if (app.isAbleToStartVPN()) attachVpn(startBackend = true) else stopWithoutRestart()
+      }
+      else -> stopWithoutRestart()
+    }
+  }
+
+  private fun stopWithoutRestart(): Int {
+    stopSelf()
+    return START_NOT_STICKY
+  }
+
+  private fun attachVpn(startBackend: Boolean): Int {
+    if (prepare(this) != null) return stopWithoutRestart()
+    try {
+      startForeground(
+          UninitializedApp.STATUS_NOTIFICATION_ID,
+          notification(app.liteSession.snapshot.value.state, app.liteSession.vpnActive.value),
+      )
+      foreground = true
+    } catch (e: SecurityException) {
+      TSLog.e(TAG, "Failed to start foreground VPN", e)
+      return stopWithoutRestart()
+    }
+    Libtailscale.requestVPN(this)
+    if (startBackend) app.setWantRunning(true)
+    return START_STICKY
+  }
 
   override fun close() {
     if (closed) return
     closed = true
-    Notifier.setState(Ipn.State.Stopping)
     disconnectVPN()
     Libtailscale.serviceDisconnect(this)
   }
@@ -114,6 +123,7 @@ open class IPNService : VpnService(), libtailscale.IPNService {
   }
 
   override fun onDestroy() {
+    scope.cancel()
     NetworkChangeCallback.setUnderlyingNetworkListener(null)
     close()
     updateVpnStatus(false)
@@ -121,17 +131,10 @@ open class IPNService : VpnService(), libtailscale.IPNService {
   }
 
   override fun onRevoke() {
-    // VPN permission was granted to another app, so tell the Go backend and then set prepared to be
-    // false so that when user attempts to connect again, VpnService.prepare() is called
     app.setWantRunning(false)
-    setVpnPrepared(false)
     close()
     updateVpnStatus(false)
     super.onRevoke()
-  }
-
-  private fun setVpnPrepared(isPrepared: Boolean) {
-    app.getAppScopedViewModel().setVpnPrepared(isPrepared)
   }
 
   private fun updateUnderlyingNetwork(network: Network?) {
@@ -143,25 +146,15 @@ open class IPNService : VpnService(), libtailscale.IPNService {
     }
   }
 
-  private fun showForegroundNotification(
-      hideDisconnectAction: Boolean,
-      exitNodeName: String? = null,
-  ) {
-    try {
-      startForeground(
-          UninitializedApp.STATUS_NOTIFICATION_ID,
-          UninitializedApp.get().buildStatusNotification(true, hideDisconnectAction, exitNodeName),
-      )
-    } catch (e: Exception) {
-      TSLog.e(TAG, "Failed to start foreground service: $e")
-    }
-  }
-
-  private fun showForegroundNotification() {
-    val hideDisconnectAction = MDMSettings.forceEnabled.flow.value.value
-    val exitNodeName = UninitializedApp.getExitNodeName(Notifier.prefs.value, Notifier.netmap.value)
-    showForegroundNotification(hideDisconnectAction, exitNodeName)
-  }
+  private fun notification(state: Ipn.State, active: Boolean): Notification =
+      Notification.Builder(this, UninitializedApp.STATUS_CHANNEL_ID)
+          .setSmallIcon(R.drawable.ic_notification)
+          .setContentTitle(getString(R.string.lite_app_name))
+          .setContentText(getString(liteStatusMessage(state, active)))
+          .setContentIntent(configIntent())
+          .setOngoing(true)
+          .setOnlyAlertOnce(true)
+          .build()
 
   private fun configIntent(): PendingIntent {
     return PendingIntent.getActivity(

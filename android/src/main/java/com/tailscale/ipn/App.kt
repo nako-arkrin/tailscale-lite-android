@@ -9,8 +9,6 @@ import android.app.NotificationChannel
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.RestrictionsManager
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -26,7 +24,6 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.tailscale.ipn.mdm.MDMSettings
-import com.tailscale.ipn.mdm.MDMSettingsChangedReceiver
 import com.tailscale.ipn.ui.localapi.Client
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.Netmap
@@ -35,7 +32,6 @@ import com.tailscale.ipn.ui.notifier.HealthNotifier
 import com.tailscale.ipn.ui.notifier.Notifier
 import com.tailscale.ipn.ui.viewModel.AppViewModel
 import com.tailscale.ipn.ui.viewModel.AppViewModelFactory
-import com.tailscale.ipn.util.FeatureFlags
 import com.tailscale.ipn.util.HardwareKeyStore
 import com.tailscale.ipn.util.NoSuchKeyException
 import com.tailscale.ipn.util.ShareFileHelper
@@ -50,9 +46,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -84,14 +77,23 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
 
   val dns = DnsConfig()
   private lateinit var connectivityManager: ConnectivityManager
-  private lateinit var mdmChangeReceiver: MDMSettingsChangedReceiver
   private lateinit var app: libtailscale.Application
+  internal val liteSession = LiteSession(this)
   override val viewModelStore: ViewModelStore
     get() = appViewModelStore
 
   private val appViewModelStore: ViewModelStore by lazy { ViewModelStore() }
   var healthNotifier: HealthNotifier? = null
-  lateinit var favoritesManager: FavoritesManager
+  val favoritesManager by lazy {
+    FavoritesManager(Notifier.state, Notifier.netmap, applicationScope)
+  }
+
+  private val legacyAppViewModel by lazy {
+    ViewModelProvider(this, AppViewModelFactory(this, ShareFileHelper.observeTaildropPrompt()))
+        .get(AppViewModel::class.java)
+  }
+
+  fun getAppScopedViewModel(): AppViewModel = legacyAppViewModel
 
   override fun getInstallSource(): String = AppSourceChecker.getInstallSource(this)
 
@@ -112,42 +114,21 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
     super.onCreate()
     appInstance = this
     setUnprotectedInstance(this)
-    mdmChangeReceiver = MDMSettingsChangedReceiver()
-    val filter = IntentFilter(Intent.ACTION_APPLICATION_RESTRICTIONS_CHANGED)
-    registerReceiver(mdmChangeReceiver, filter)
+    TSLog.init(this)
     createNotificationChannel(
         STATUS_CHANNEL_ID,
         getString(R.string.vpn_status),
         getString(R.string.optional_notifications_which_display_the_status_of_the_vpn_tunnel),
-        NotificationManagerCompat.IMPORTANCE_MIN,
-    )
-    createNotificationChannel(
-        FILE_CHANNEL_ID,
-        getString(R.string.taildrop_file_transfers),
-        getString(R.string.notifications_delivered_when_a_file_is_received_using_taildrop),
-        NotificationManagerCompat.IMPORTANCE_DEFAULT,
-    )
-    createNotificationChannel(
-        HealthNotifier.HEALTH_CHANNEL_ID,
-        getString(R.string.health_channel_name),
-        getString(R.string.health_channel_description),
-        NotificationManagerCompat.IMPORTANCE_HIGH,
-    )
-    createNotificationChannel(
-        KEY_EXPIRY_CHANNEL_ID,
-        getString(R.string.key_expiry_channel_name),
-        getString(R.string.key_expiry_channel_description),
-        NotificationManagerCompat.IMPORTANCE_DEFAULT,
+        NotificationManagerCompat.IMPORTANCE_LOW,
     )
   }
 
   override fun onTerminate() {
     super.onTerminate()
-    Notifier.stop()
+    liteSession.stop()
     notificationManager.cancelAll()
     applicationScope.cancel()
     viewModelStore.clear()
-    unregisterReceiver(mdmChangeReceiver)
   }
 
   @Volatile private var isInitialized = false
@@ -162,105 +143,10 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
   }
 
   private fun initializeApp() {
-    // Check if a directory URI has already been stored.
-    val storedUri = getStoredDirectoryUri()
-    val rm = getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
-    val restrictions = MDMSettings.resolveRestrictions(this, rm)
-    val hardwareAttestation =
-        restrictions?.getBoolean(MDMSettings.KEY_HARDWARE_ATTESTATION, true) ?: true
-
-    // Populate MDM settings before starting Tailscale so that the rsop
-    // policy framework reads correct values during its initial synchronous load
-    // in newPolicy(). If MDM settings are not populated, rsop caches "not configured"
-    // for Hostname and only corrects it after policyReloadMinDelay,
-    // at which point the device may have already registered with the wrong hostname.
-    MDMSettings.loadFrom(lazy { getEncryptedPrefs() }, restrictions)
-
-    if (storedUri != null && storedUri.toString().startsWith("content://")) {
-      startLibtailscale(storedUri.toString(), hardwareAttestation)
-    } else {
-      startLibtailscale(this.filesDir.absolutePath, hardwareAttestation)
-    }
-    healthNotifier = HealthNotifier(Notifier.health, Notifier.state, applicationScope)
-    favoritesManager = FavoritesManager(Notifier.state, Notifier.netmap, applicationScope)
+    app = Libtailscale.start(filesDir.absolutePath, filesDir.absolutePath, true, this)
+    liteSession.start(app)
     connectivityManager = this.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     NetworkChangeCallback.monitorDnsChanges(connectivityManager, dns)
-    initViewModels()
-    applicationScope.launch {
-      val restrictionsManager =
-          getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
-      MDMSettings.update(get(), restrictionsManager)
-    }
-    applicationScope.launch {
-      Notifier.state.collect { _ ->
-        combine(Notifier.state, MDMSettings.forceEnabled.flow, Notifier.prefs, Notifier.netmap) {
-                state,
-                forceEnabled,
-                prefs,
-                netmap ->
-              Triple(state, forceEnabled, getExitNodeName(prefs, netmap))
-            }
-            .distinctUntilChanged()
-            .collect { (state, hideDisconnectAction, exitNodeName) ->
-              val ableToStartVPN = state > Ipn.State.NeedsMachineAuth
-              // If VPN is stopped, show a disconnected notification. If it is running as a
-              // foreground
-              // service, IPNService will show a connected notification.
-              if (state == Ipn.State.Stopped) {
-                notifyStatus(vpnRunning = false, hideDisconnectAction = hideDisconnectAction.value)
-              }
-              val vpnRunning = state == Ipn.State.Starting || state == Ipn.State.Running
-              updateConnStatus(ableToStartVPN)
-              QuickToggleService.setVPNRunning(vpnRunning)
-              // Update notification status when VPN is running
-              if (vpnRunning) {
-                notifyStatus(
-                    vpnRunning = true,
-                    hideDisconnectAction = hideDisconnectAction.value,
-                    exitNodeName = exitNodeName,
-                )
-              }
-            }
-      }
-    }
-    applicationScope.launch {
-      combine(Notifier.netmap, MDMSettings.keyExpirationNotice.flow) { netmap, keyExpirationNotice
-            ->
-            Triple(
-                netmap?.SelfNode?.KeyExpiry,
-                netmap?.SelfNode?.keyDoesNotExpire,
-                keyExpirationNotice.value,
-            )
-          }
-          .distinctUntilChanged()
-          .collect {
-            val self = Notifier.netmap.value?.SelfNode
-            if (self == null) {
-              KeyExpiryNotificationScheduler.cancel(this@App)
-            } else {
-              KeyExpiryNotificationScheduler.schedule(this@App, self)
-            }
-          }
-    }
-    TSLog.init(this)
-    FeatureFlags.initialize(mapOf("enable_new_search" to true))
-  }
-
-  /**
-   * Called when a SAF directory URI is available (either already stored or chosen). We must restart
-   * Tailscale because directFileRoot must be set before LocalBackend starts being used.
-   */
-  fun startLibtailscale(directFileRoot: String, hardwareAttestation: Boolean) {
-    app = Libtailscale.start(this.filesDir.absolutePath, directFileRoot, hardwareAttestation, this)
-    ShareFileHelper.init(this, app, directFileRoot, applicationScope)
-    Notifier.setApp(app)
-    Notifier.start(applicationScope)
-  }
-
-  private fun initViewModels() {
-    appViewModel =
-        ViewModelProvider(this, AppViewModelFactory(this, ShareFileHelper.observeTaildropPrompt()))
-            .get(AppViewModel::class.java)
   }
 
   fun setWantRunning(wantRunning: Boolean, onSuccess: (() -> Unit)? = null) {
@@ -323,10 +209,8 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
    * by storing this in a shared preference. This allows us to check this
    * value without needing a fully initialized instance of the application.
    */
-  private fun updateConnStatus(ableToStartVPN: Boolean) {
-    setAbleToStartVPN(ableToStartVPN)
-    QuickToggleService.updateTile()
-    TSLog.d("App", "Set Tile Ready: $ableToStartVPN")
+  internal fun rememberVpnSession(authenticated: Boolean) {
+    setAbleToStartVPN(authenticated)
   }
 
   override fun getDeviceName(): String {
@@ -577,8 +461,6 @@ open class UninitializedApp : Application() {
     private lateinit var appInstance: UninitializedApp
     lateinit var notificationManager: NotificationManagerCompat
 
-    lateinit var appViewModel: AppViewModel
-
     @JvmStatic
     fun get(): UninitializedApp {
       return appInstance
@@ -808,10 +690,6 @@ open class UninitializedApp : Application() {
 
   fun allowSelectedPackages(): Boolean {
     return getUnencryptedPrefs().getBoolean(ALLOW_SELECTED_APPS_KEY, false)
-  }
-
-  fun getAppScopedViewModel(): AppViewModel {
-    return appViewModel
   }
 
   val builtInDisallowedPackageNames: List<String> =

@@ -1,5 +1,8 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
+
+//go:build !ts_omit_taildrop
+
 package libtailscale
 
 import (
@@ -9,6 +12,7 @@ import (
 	"time"
 
 	"tailscale.com/feature/taildrop"
+	"tailscale.com/ipn/ipnlocal"
 )
 
 // androidFileOps implements [taildrop.FileOps] using the Android ShareFileHelper.
@@ -17,6 +21,12 @@ type androidFileOps struct {
 }
 
 var _ taildrop.FileOps = (*androidFileOps)(nil)
+
+func (a *App) configureTaildrop(lb *ipnlocal.LocalBackend) {
+	if ext, ok := ipnlocal.GetExt[*taildrop.Extension](lb); ok {
+		ext.SetFileOps(newAndroidFileOps(a.shareFileHelper))
+	}
+}
 
 func newAndroidFileOps(helper ShareFileHelper) *androidFileOps {
 	return &androidFileOps{helper: helper}

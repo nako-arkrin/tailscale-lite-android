@@ -1,186 +1,26 @@
-# Tailscale Android Client
+# Tailscale Lite for Android
 
-https://tailscale.com
+一个面向 Android 9 电视盒子的非官方 Tailscale 客户端。打开应用，允许系统的 VPN 请求，然后用手机扫描登录二维码。登录后，应用只显示连接状态、本机名称和 Tailscale 地址，以及退出登录按钮。登录后可关闭界面，VPN 会通过前台服务继续运行；应用会在重启后尝试恢复连接。
 
-Private WireGuard® networks made easy
+**安装：** 在盒子上打开签名的 APK，按系统提示允许从该来源安装。如果已经在用其他 VPN，请先断开；Android 一次只能运行一个 VPN。若盒子会清理后台应用，请在系统设置中给应用放行。强行停止应用后，需要手动打开一次。APK 同时支持 `armeabi-v7a` 和 `arm64-v8a`。
 
-## Overview
+An unofficial Tailscale client for Android 9 TV boxes. Open it, approve Android’s VPN prompt, and scan the QR code with your phone. Once signed in, the single screen shows the connection state, this device’s name and Tailscale IPs, and a Log out button. The foreground VPN continues after closing the screen and attempts to reconnect after boot. Android only supports one active VPN. If the device has vendor-specific background restrictions, whitelist the app; if you force-stop it, open it again to resume.
 
-This repository contains the open source Tailscale Android client.
+The release APK contains both ARM ABIs. Its package ID is `com.arkrin.tailscalelite`. The app has no device list, exit-node picker, file sharing, or settings/MDM screens. The native backend is built without Taildrop; the release build strips unused Android UI and resources.
 
-## Using
+## Build
 
-#### Tailscale Packages
-
-The latest stable release APK can be obtained from the [Tailscale Packages Stable Track](https://pkgs.tailscale.com/stable/#android).
-
-Unstable releases can be obtained from the [Tailscale Packages Unstable Track](https://pkgs.tailscale.com/unstable/#android).
-
-These APKs include all supported platforms and architectures.  For installing compact APKs, Android TV, or if you want automatic updates, visit the [Google Play Store](https://play.google.com/store/apps/details?id=com.tailscale.ipn).
-
-#### Google Playstore
-
-[<img src="https://play.google.com/intl/en_us/badges/images/generic/en-play-badge.png"
-     alt="Get it on Google Play"
-     height="80">](https://play.google.com/store/apps/details?id=com.tailscale.ipn)
-
-Help us test new features and bug-fixes before they ship to all users! A [beta testing track](https://play.google.com/apps/testing/com.tailscale.ipn) is available on the Play Store. 
-
-#### Amazon Appstore
-
-The app can be downloaded from the [Amazon Appstore](https://www.amazon.com/dp/B0D38TRB3N) for Amazon Fire tablets and Fire TV devices.
-
-#### F-Droid
-
-The [F-Droid](https://f-droid.org/packages/com.tailscale.ipn/) project builds the source code in this repository and maintains independently-built APKs. Note that F-Droid builds are not released, updated, or verified by the Tailscale team.
-
-## Preparing a build environment
-
-There are several options for setting up a build environment. The Android Studio
-path is the most useful path for longer term development.
-
-In all cases you will need:
-
-- Go runtime
-- Android SDK
-- Android SDK components (`make androidsdk` will install them)
-
-### Android Studio
-
-1. Install a Go runtime (https://go.dev/dl/).
-2. Install Android Studio (https://developer.android.com/studio).
-3. Start Android Studio, from the Welcome screen select "More Actions" and "SDK Manager".
-4. In the SDK manager, select the "SDK Tools" tab and install the "Android SDK Command-line Tools (latest)".
-3. Run `make androidsdk` to install the necessary SDK components.
-
-If you would prefer to avoid Android Studio, you can also install an Android
-SDK. The makefile detects common paths, so `sudo apt install android-sdk` is
-sufficient on Debian / Ubuntu systems. To use an Android SDK installed in a
-non-standard location, set the `ANDROID_SDK_ROOT` environment variable to the
-path to the SDK.
-
-If you installed Android Studio the tools may not be in your path. To get the
-correct tool path, run `make androidpath` and export the provided path in your
-shell.
-
-#### Code Formatting
-
-The ktmft plugin on the default setting should be used to autoformat all Java, Kotlin
-and XML files in Android Studio.  Enable "Format on Save".
-
-### Docker
-
-If you wish to avoid installing software on your host system, a Docker based development strategy is available, you can build and start a shell with:
+Use JDK 21, GNU make, and an Android SDK with platforms `android-26` (for gomobile) and `android-37.0`, build-tools `36.0.0` and NDK `23.1.7779620`. Set `JAVA_HOME` and `ANDROID_HOME`. The Makefile uses the pinned upstream Go toolchain.
 
 ```sh
-make docker-shell
+# On macOS, use gmake (Homebrew GNU make).
+make libtailscale GOMOBILE_TARGET=android/arm,android/arm64
+cd android
+./gradlew testDebugUnitTest assembleRelease
 ```
 
-Several other makefile recipes are available for setting up the proper build environment and running builds.
+The unsigned release APK is under `android/build/outputs/apk/release/` from the repo root. Sign it with Android SDK `apksigner` and your own keystore before installing.
 
-Note that the docker makefile recipes s will preserve the image and remove container on completion.
-If changes are made to the build environment or toolchain, cached docker images may need to be rebuilt.
-The docker build image name is parameterized in the makefile and changing it provides a simple means to do this.
+## Upstream and license
 
-### Nix
-
-If you have Nix 2.4 or later installed, a Nix development environment can
-be set up with:
-
-```sh
-alias nix='nix --extra-experimental-features "nix-command flakes"'
-nix develop
-```
-
-The flake provides host tools such as Java, `make`, `curl`, and `git`, and
-points the build at a repo-local Android SDK in `./android-sdk`. The SDK
-directory is ignored by Git and is reused across builds.
-
-On first use, install the Android SDK components:
-
-```sh
-make androidsdk
-```
-
-Then build normally:
-
-```sh
-make tailscale-debug
-```
-
-The debug APK is written to `./tailscale-debug.apk`.
-
-For one-shot commands without entering an interactive shell:
-
-```sh
-nix develop --command make androidsdk
-nix develop --command make tailscale-debug
-```
-
-For faster Kotlin-only iteration while avoiding the `gomobile bind` step:
-
-```sh
-nix develop --command bash -lc 'cd android && ./gradlew ktfmtCheck compileDebugKotlin'
-```
-
-  ## Integration tests
-    
-  In GitHub Actions, integration tests run automatically for pull requests that change relevant Android, Go, or build/test infrastructure code. They can also be triggered by adding the run-integration-test label to a pull request or manually through the Integration Test workflow. The UI smoke test runs as its own Smoke Test check on every pull request, and both checks also run three times a night on main.
-
-## Building
-
-```sh
-make apk
-make install
-```
-
-## Building a release
-
-Use `make tag_release` to stamp the Play Store version code, update the version
-name, and tag the current commit. The version code is derived from wall-clock
-time (minutes since the Unix epoch) at release time and committed into
-`android/build.gradle`, so it increases monotonically across all builds and
-branches while staying fixed for any given commit.
-
-We only guarantee to support the latest Go release and any Go beta or
-release candidate builds (currently Go 1.14) in module mode. It might
-work in earlier Go versions or in GOPATH mode, but we're making no
-effort to keep those working.
-
-## Developing on a Fire Stick TV
-
-On the Fire Stick:
-
-* Settings > My Fire TV > Developer Options > ADB Debugging > ON
-
-Then some useful commands:
-```
-adb connect 10.2.200.213:5555
-adb install -r tailscale-fdroid.apk
-adb shell am start -n com.tailscale.ipn/com.tailscale.ipn.MainActivity
-adb shell pm uninstall com.tailscale.ipn
-```
-
-## Bugs
-
-Please file any issues about this code or the hosted service on
-[the tailscale issue tracker](https://github.com/tailscale/tailscale/issues).
-
-## Contributing
-
-`under_construction.gif`
-
-PRs welcome, but we are still working out our contribution process and
-tooling.
-
-We require [Developer Certificate of
-Origin](https://en.wikipedia.org/wiki/Developer_Certificate_of_Origin)
-`Signed-off-by` lines in commits.
-
-## About Us
-
-We are [Tailscale](https://tailscale.com). See
-https://tailscale.com/company for more about us and what we're
-building.
-
-WireGuard is a registered trademark of Jason A. Donenfeld.
+Forked from [tailscale/tailscale-android at b110133](https://github.com/tailscale/tailscale-android/tree/b110133640ceb2b250582c18be9e99bd54bb6b8d). Retains Tailscale’s Go networking backend and Android VPN integration. Copyright Tailscale Inc & AUTHORS; see [LICENSE](LICENSE) (BSD-3-Clause) and [PATENTS](PATENTS).

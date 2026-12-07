@@ -1,751 +1,275 @@
-// Copyright (c) Tailscale Inc & AUTHORS
-// SPDX-License-Identifier: BSD-3-Clause
-
 package com.tailscale.ipn
 
-import android.annotation.SuppressLint
-import android.app.Activity
-import android.app.AlertDialog
-import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.RestrictionsManager
-import android.content.pm.ActivityInfo
-import android.content.pm.PackageManager
-import android.content.res.Configuration.SCREENLAYOUT_SIZE_LARGE
-import android.content.res.Configuration.SCREENLAYOUT_SIZE_MASK
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.net.Uri
-import android.os.Build
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.VpnService
 import android.os.Bundle
-import android.os.Process
-import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
-import androidx.annotation.RequiresApi
-import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.core.net.toUri
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.toRoute
-import com.tailscale.ipn.mdm.MDMSettings
-import com.tailscale.ipn.mdm.ShowHide
-import com.tailscale.ipn.ui.dataSource.DNSSettingsDataSourceImpl
-import com.tailscale.ipn.ui.dataSource.ExitNodePickerDataSourceImpl
-import com.tailscale.ipn.ui.dataSource.HealthDataSourceImpl
+import androidx.lifecycle.repeatOnLifecycle
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import com.tailscale.ipn.ui.dataSource.LoginActionsDataSourceImpl
-import com.tailscale.ipn.ui.dataSource.LoginQRDataSourceImpl
-import com.tailscale.ipn.ui.dataSource.PeerDetailsDataSourceImpl
-import com.tailscale.ipn.ui.dataSource.RunExitNodeDataSourceImpl
-import com.tailscale.ipn.ui.dataSource.SettingsDataSourceImpl
-import com.tailscale.ipn.ui.dataSource.SubnetRoutingDataSourceImpl
-import com.tailscale.ipn.ui.dataSource.TailnetLockSetupDataSourceImpl
-import com.tailscale.ipn.ui.dataSource.UserSwitcherDataSourceImpl
+import com.tailscale.ipn.ui.localapi.Client
 import com.tailscale.ipn.ui.model.Ipn
-import com.tailscale.ipn.ui.navigation.AboutRoute
-import com.tailscale.ipn.ui.navigation.BugReportRoute
-import com.tailscale.ipn.ui.navigation.DNSSettingsRoute
-import com.tailscale.ipn.ui.navigation.ExitNodesRoute
-import com.tailscale.ipn.ui.navigation.HealthRoute
-import com.tailscale.ipn.ui.navigation.IntroRoute
-import com.tailscale.ipn.ui.navigation.LoginWithAuthKeyRoute
-import com.tailscale.ipn.ui.navigation.LoginWithCustomControlRoute
-import com.tailscale.ipn.ui.navigation.MDMSettingsRoute
-import com.tailscale.ipn.ui.navigation.MainRoute
-import com.tailscale.ipn.ui.navigation.ManagedByRoute
-import com.tailscale.ipn.ui.navigation.MullvadCountryRoute
-import com.tailscale.ipn.ui.navigation.MullvadInfoRoute
-import com.tailscale.ipn.ui.navigation.MullvadRoute
-import com.tailscale.ipn.ui.navigation.NotificationsRoute
-import com.tailscale.ipn.ui.navigation.PeerDetailsRoute
-import com.tailscale.ipn.ui.navigation.PermissionsRoute
-import com.tailscale.ipn.ui.navigation.RunExitNodeRoute
-import com.tailscale.ipn.ui.navigation.SearchRoute
-import com.tailscale.ipn.ui.navigation.SettingsRoute
-import com.tailscale.ipn.ui.navigation.SplitTunnelingRoute
-import com.tailscale.ipn.ui.navigation.SubnetRoutingRoute
-import com.tailscale.ipn.ui.navigation.TaildropDirRoute
-import com.tailscale.ipn.ui.navigation.TailnetLockRoute
-import com.tailscale.ipn.ui.navigation.UserSwitcherRoute
-import com.tailscale.ipn.ui.notifier.Notifier
-import com.tailscale.ipn.ui.theme.AppTheme
-import com.tailscale.ipn.ui.util.AndroidTVUtil
-import com.tailscale.ipn.ui.util.DeepLinkNavigator
-import com.tailscale.ipn.ui.util.set
-import com.tailscale.ipn.ui.util.universalFit
-import com.tailscale.ipn.ui.view.AboutView
-import com.tailscale.ipn.ui.view.BugReportView
-import com.tailscale.ipn.ui.view.DNSSettingsView
-import com.tailscale.ipn.ui.view.ExitNodePickerView
-import com.tailscale.ipn.ui.view.HealthView
-import com.tailscale.ipn.ui.view.IntroView
-import com.tailscale.ipn.ui.view.LoginQRView
-import com.tailscale.ipn.ui.view.LoginWithAuthKeyView
-import com.tailscale.ipn.ui.view.LoginWithCustomControlURLView
-import com.tailscale.ipn.ui.view.MDMSettingsDebugView
-import com.tailscale.ipn.ui.view.MainView
-import com.tailscale.ipn.ui.view.MainViewNavigation
-import com.tailscale.ipn.ui.view.ManagedByView
-import com.tailscale.ipn.ui.view.MullvadExitNodePickerListView
-import com.tailscale.ipn.ui.view.MullvadExitNodePickerView
-import com.tailscale.ipn.ui.view.MullvadInfoView
-import com.tailscale.ipn.ui.view.NotificationsView
-import com.tailscale.ipn.ui.view.PeerDetailsView
-import com.tailscale.ipn.ui.view.PermissionsView
-import com.tailscale.ipn.ui.view.PrimaryActionButton
-import com.tailscale.ipn.ui.view.RunExitNodeView
-import com.tailscale.ipn.ui.view.SearchView
-import com.tailscale.ipn.ui.view.SettingsView
-import com.tailscale.ipn.ui.view.SplitTunnelAppPickerView
-import com.tailscale.ipn.ui.view.SubnetRoutingView
-import com.tailscale.ipn.ui.view.TaildropDirView
-import com.tailscale.ipn.ui.view.TaildropDirectoryPickerPrompt
-import com.tailscale.ipn.ui.view.TailnetLockSetupView
-import com.tailscale.ipn.ui.view.UserSwitcherView
-import com.tailscale.ipn.ui.viewModel.AppViewModel
-import com.tailscale.ipn.ui.viewModel.CustomLoginNav
-import com.tailscale.ipn.ui.viewModel.ExitNodePickerNav
-import com.tailscale.ipn.ui.viewModel.MainViewModel
-import com.tailscale.ipn.ui.viewModel.MainViewModelFactory
-import com.tailscale.ipn.ui.viewModel.PermissionsViewModel
-import com.tailscale.ipn.ui.viewModel.SettingsNav
-import com.tailscale.ipn.ui.viewModel.UserSwitcherNav
-import com.tailscale.ipn.util.ShareFileHelper
-import com.tailscale.ipn.util.TSLog
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import com.tailscale.ipn.ui.model.IpnState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-  private lateinit var navController: NavHostController
-  private lateinit var vpnPermissionLauncher: ActivityResultLauncher<Intent>
-  private lateinit var appViewModel: AppViewModel
-  private lateinit var viewModel: MainViewModel
-  private var deepLinkNavigator: DeepLinkNavigator? = null
-  private var pendingDeepLink: Uri? = null
+  private val app by lazy { App.get() }
+  private lateinit var status: TextView
+  private lateinit var details: TextView
+  private lateinit var qr: ImageView
+  private lateinit var action: Button
+  private var qrUrl: String? = null
+  private var waitingForPermission = false
+  private var mayRequestPermission = true
+  private var vpnStarted = false
+  private var loginRequested = false
+  private var loginFailed = false
+  private var loginTimeout: Job? = null
+  private var loggedOutHere = false
+  private var loggingOut = false
+  private var logoutFailed = false
 
-  val permissionsViewModel: PermissionsViewModel by viewModels()
+  private val vpnPermission =
+      registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        waitingForPermission = false
+        render()
+      }
 
-  companion object {
-    private const val TAG = "Main Activity"
-    private const val START_AT_ROOT = "startAtRoot"
-  }
-
-  private inline fun <reified T : Any> backTo(): () -> Unit = {
-    navController.popBackStack<T>(inclusive = false)
-    Unit
-  }
-
-  private fun Context.isLandscapeCapable(): Boolean {
-    return (resources.configuration.screenLayout and SCREENLAYOUT_SIZE_MASK) >=
-        SCREENLAYOUT_SIZE_LARGE
-  }
-
-  // The loginQRCode is used to track whether or not we should be rendering a QR code
-  // to the user.  This is used only on TV platforms with no browser in lieu of
-  // simply opening the URL.  This should be consumed once it has been handled.
-  private val loginQRCode: StateFlow<String?> = MutableStateFlow(null)
-
-  @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-  @SuppressLint("SourceLockedOrientationActivity")
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-
-    pendingDeepLink = deepLinkUri(intent)
-
-    // grab app to make sure it initializes
-    App.get()
-    appViewModel = (application as App).getAppScopedViewModel()
-    viewModel =
-        ViewModelProvider(this, MainViewModelFactory(appViewModel)).get(MainViewModel::class.java)
-
-    val rm = getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
-    MDMSettings.update(App.get(), rm)
-    if (
-        MDMSettings.onboardingFlow.flow.value.value == ShowHide.Hide ||
-            MDMSettings.authKey.flow.value.value != null
-    ) {
-      setIntroScreenViewed(true)
-    }
-    // (jonathan) TODO: Force the app to be portrait on small screens until we have
-    // proper landscape layout support
-    if (!isLandscapeCapable()) {
-      requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-    }
-    installSplashScreen()
-    enableEdgeToEdge()
-    vpnPermissionLauncher =
-        registerForActivityResult(VpnPermissionContract()) { granted ->
-          if (granted) {
-            TSLog.d("VpnPermission", "VPN permission granted")
-            appViewModel.setVpnPrepared(true)
-            App.get().startVPN()
-          } else {
-            if (isAnotherVpnActive(this)) {
-              TSLog.d("VpnPermission", "Another VPN is likely active")
-              showOtherVPNConflictDialog()
-            } else {
-              TSLog.d("VpnPermission", "Permission was denied by the user")
-              appViewModel.setVpnPrepared(false)
-
-              AlertDialog.Builder(this)
-                  .setTitle(R.string.vpn_permission_needed)
-                  .setMessage(R.string.vpn_explainer)
-                  .setPositiveButton(R.string.try_again) { _, _ ->
-                    viewModel.showVPNPermissionLauncherIfUnauthorized()
-                  }
-                  .setNegativeButton(R.string.cancel, null)
-                  .show()
-            }
-          }
-        }
-    viewModel.setVpnPermissionLauncher(vpnPermissionLauncher)
-    val directoryPickerLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-          if (uri != null) {
-            try {
-              // Try to take persistable permissions for both read and write.
-              contentResolver.takePersistableUriPermission(
-                  uri,
-                  Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-              )
-            } catch (e: SecurityException) {
-              TSLog.e("MainActivity", "Failed to persist permissions: $e")
-            }
-            // Check if write permission is actually granted.
-            val writePermission =
-                this.checkUriPermission(
-                    uri,
-                    Process.myPid(),
-                    Process.myUid(),
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-            if (writePermission == PackageManager.PERMISSION_GRANTED) {
-              TSLog.d("MainActivity", "Write permission granted for $uri")
-
-              lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                  // Wake any waiting transfer first, so a prefs failure below can't strand it.
-                  ShareFileHelper.setUri(uri.toString())
-                  TaildropDirectoryStore.saveFileDirectory(uri)
-                  permissionsViewModel.refreshCurrentDir()
-                } catch (e: Exception) {
-                  TSLog.e("MainActivity", "Failed to set Taildrop root: $e")
-                }
-              }
-            } else {
-              TSLog.d(
-                  "MainActivity",
-                  "Write access not granted for $uri. Falling back to internal storage.",
-              )
-              // Don't save directory URI and fall back to internal storage.
-            }
-          } else {
-            TSLog.d(
-                "MainActivity",
-                "Taildrop directory not saved. Will fall back to internal storage.",
-            )
-            // Fall back to internal storage.
-          }
-        }
-
-    appViewModel.directoryPickerLauncher = directoryPickerLauncher
-
-    setContent {
-      var showDialog by remember { mutableStateOf(false) }
-      val loginQRDataSource = remember { LoginQRDataSourceImpl() }
-
-      LaunchedEffect(Unit) { appViewModel.triggerDirectoryPicker.collect { showDialog = true } }
-
-      if (showDialog) {
-        AppTheme {
-          AlertDialog(
-              onDismissRequest = {
-                showDialog = false
-                appViewModel.directoryPickerLauncher?.launch(null)
-              },
-              title = {
-                Text(text = stringResource(id = R.string.taildrop_directory_picker_title))
-              },
-              text = { TaildropDirectoryPickerPrompt() },
-              confirmButton = {
-                PrimaryActionButton(
-                    onClick = {
-                      showDialog = false
-                      appViewModel.directoryPickerLauncher?.launch(null)
-                    }
-                ) {
-                  Text(text = stringResource(id = R.string.taildrop_directory_picker_button))
-                }
-              },
-          )
-        }
-      }
-
-      navController = rememberNavController()
-
-      val introNotYetViewed = remember { isIntroScreenViewedSet() }
-
-      LaunchedEffect(navController) {
-        val nav = DeepLinkNavigator(navController)
-        deepLinkNavigator = nav
-        pendingDeepLink?.let {
-          pendingDeepLink = null
-          when {
-            introNotYetViewed -> TSLog.d(TAG, "Deep link dropped, intro not viewed: $it")
-            !nav.handle(it) -> TSLog.d(TAG, "Deep link handler returned false for $it")
-          }
-        }
-      }
-
-      AppTheme {
-        Surface(color = MaterialTheme.colorScheme.inverseSurface) { // Background for the letterbox
-          Surface(modifier = Modifier.universalFit()) { // Letterbox for AndroidTV
-            NavHost(
-                navController = navController,
-                startDestination = MainRoute,
-                enterTransition = {
-                  slideInHorizontally(
-                      animationSpec = tween(250, easing = LinearOutSlowInEasing),
-                      initialOffsetX = { it },
-                  ) + fadeIn(animationSpec = tween(500, easing = LinearOutSlowInEasing))
-                },
-                exitTransition = {
-                  slideOutHorizontally(
-                      animationSpec = tween(250, easing = LinearOutSlowInEasing),
-                      targetOffsetX = { -it },
-                  ) + fadeOut(animationSpec = tween(500, easing = LinearOutSlowInEasing))
-                },
-                popEnterTransition = {
-                  slideInHorizontally(
-                      animationSpec = tween(250, easing = LinearOutSlowInEasing),
-                      initialOffsetX = { -it },
-                  ) + fadeIn(animationSpec = tween(500, easing = LinearOutSlowInEasing))
-                },
-                popExitTransition = {
-                  slideOutHorizontally(
-                      animationSpec = tween(250, easing = LinearOutSlowInEasing),
-                      targetOffsetX = { it },
-                  ) + fadeOut(animationSpec = tween(500, easing = LinearOutSlowInEasing))
-                },
-            ) {
-              val mainViewNav =
-                  MainViewNavigation(
-                      onNavigateToSettings = { navController.navigate(SettingsRoute) },
-                      onNavigateToPeerDetails = {
-                        navController.navigate(PeerDetailsRoute(it.StableID))
-                      },
-                      onNavigateToExitNodes = { navController.navigate(ExitNodesRoute) },
-                      onNavigateToHealth = { navController.navigate(HealthRoute) },
-                      onNavigateToSearch = {
-                        viewModel.enableSearchAutoFocus()
-                        navController.navigate(SearchRoute)
-                      },
-                  )
-              val settingsNav =
-                  SettingsNav(
-                      onNavigateToBugReport = { navController.navigate(BugReportRoute) },
-                      onNavigateToAbout = { navController.navigate(AboutRoute) },
-                      onNavigateToDNSSettings = { navController.navigate(DNSSettingsRoute) },
-                      onNavigateToSplitTunneling = { navController.navigate(SplitTunnelingRoute) },
-                      onNavigateToTailnetLock = { navController.navigate(TailnetLockRoute) },
-                      onNavigateToSubnetRouting = { navController.navigate(SubnetRoutingRoute) },
-                      onNavigateToMDMSettings = { navController.navigate(MDMSettingsRoute) },
-                      onNavigateToManagedBy = { navController.navigate(ManagedByRoute) },
-                      onNavigateToUserSwitcher = { navController.navigate(UserSwitcherRoute) },
-                      onNavigateToPermissions = { navController.navigate(PermissionsRoute) },
-                      onBackToSettings = backTo<SettingsRoute>(),
-                      onNavigateBackHome = backTo<MainRoute>(),
-                  )
-              val exitNodePickerNav =
-                  ExitNodePickerNav(
-                      onNavigateBackHome = {
-                        navController.popBackStack<MainRoute>(inclusive = false)
-                      },
-                      onNavigateBackToExitNodes = backTo<ExitNodesRoute>(),
-                      onNavigateToMullvad = { navController.navigate(MullvadRoute) },
-                      onNavigateToMullvadInfo = { navController.navigate(MullvadInfoRoute) },
-                      onNavigateBackToMullvad = backTo<MullvadRoute>(),
-                      onNavigateToMullvadCountry = {
-                        navController.navigate(MullvadCountryRoute(it))
-                      },
-                      onNavigateToRunAsExitNode = { navController.navigate(RunExitNodeRoute) },
-                  )
-              val userSwitcherNav =
-                  UserSwitcherNav(
-                      backToSettings = backTo<SettingsRoute>(),
-                      onNavigateHome = backTo<MainRoute>(),
-                      onNavigateCustomControl = {
-                        navController.navigate(LoginWithCustomControlRoute)
-                      },
-                      onNavigateToAuthKey = { navController.navigate(LoginWithAuthKeyRoute) },
-                  )
-              val customLoginNav =
-                  CustomLoginNav(
-                      onNavigateHome = backTo<MainRoute>(),
-                      backToSettings = backTo<UserSwitcherRoute>(),
-                  )
-
-              composable<MainRoute>(enterTransition = { fadeIn(animationSpec = tween(150)) }) {
-                MainView(
-                    loginAtUrl = ::login,
-                    navigation = mainViewNav,
-                    viewModel = viewModel,
-                )
-              }
-              composable<SearchRoute> {
-                val autoFocus = viewModel.autoFocusSearch
-                SearchView(
-                    viewModel = viewModel,
-                    navController = navController,
-                    onNavigateBack = { navController.popBackStack() },
-                    autoFocus = autoFocus,
-                )
-              }
-              composable<SettingsRoute> {
-                val dataSource = remember { SettingsDataSourceImpl() }
-                SettingsView(
-                    settingsNav = settingsNav,
-                    dataSource = dataSource,
-                    mainViewModel = viewModel,
-                    appViewModel = appViewModel,
-                )
-              }
-              composable<ExitNodesRoute> {
-                val dataSource = remember { ExitNodePickerDataSourceImpl() }
-                ExitNodePickerView(
-                    exitNodePickerNav = exitNodePickerNav,
-                    dataSource = dataSource,
-                )
-              }
-              composable<HealthRoute> {
-                val dataSource = remember { HealthDataSourceImpl() }
-                HealthView(
-                    backToSettings = backTo<MainRoute>(),
-                    dataSource = dataSource,
-                )
-              }
-              composable<MullvadRoute> {
-                val dataSource = remember { ExitNodePickerDataSourceImpl() }
-                MullvadExitNodePickerListView(
-                    exitNodePickerNav = exitNodePickerNav,
-                    dataSource = dataSource,
-                )
-              }
-              composable<MullvadInfoRoute> { MullvadInfoView(exitNodePickerNav) }
-              composable<MullvadCountryRoute> { entry ->
-                val route = entry.toRoute<MullvadCountryRoute>()
-                val dataSource = remember { ExitNodePickerDataSourceImpl() }
-                MullvadExitNodePickerView(
-                    countryCode = route.countryCode,
-                    exitNodePickerNav = exitNodePickerNav,
-                    dataSource = dataSource,
-                )
-              }
-              composable<RunExitNodeRoute> {
-                val dataSource = remember { RunExitNodeDataSourceImpl() }
-                RunExitNodeView(
-                    exitNodePickerNav = exitNodePickerNav,
-                    dataSource = dataSource,
-                )
-              }
-              composable<PeerDetailsRoute> { entry ->
-                val route = entry.toRoute<PeerDetailsRoute>()
-                val dataSource = remember { PeerDetailsDataSourceImpl() }
-                PeerDetailsView(
-                    onNavigateBack = { navController.popBackStack() },
-                    nodeId = route.nodeId,
-                    dataSource = dataSource,
-                )
-              }
-              composable<BugReportRoute> { BugReportView(backTo<SettingsRoute>()) }
-              composable<DNSSettingsRoute> {
-                val dataSource = remember { DNSSettingsDataSourceImpl() }
-                DNSSettingsView(
-                    backToSettings = backTo<SettingsRoute>(),
-                    dataSource = dataSource,
-                )
-              }
-              composable<SplitTunnelingRoute> { SplitTunnelAppPickerView(backTo<SettingsRoute>()) }
-              composable<SubnetRoutingRoute> {
-                val dataSource = remember { SubnetRoutingDataSourceImpl() }
-                SubnetRoutingView(
-                    backToSettings = backTo<SettingsRoute>(),
-                    dataSource = dataSource,
-                )
-              }
-              composable<TailnetLockRoute> {
-                val dataSource = remember { TailnetLockSetupDataSourceImpl() }
-                TailnetLockSetupView(
-                    backToSettings = backTo<SettingsRoute>(),
-                    dataSource = dataSource,
-                )
-              }
-              composable<AboutRoute> { AboutView(backTo<SettingsRoute>()) }
-              composable<MDMSettingsRoute> { MDMSettingsDebugView(backTo<SettingsRoute>()) }
-              composable<ManagedByRoute> { ManagedByView(backTo<SettingsRoute>()) }
-              composable<UserSwitcherRoute> {
-                val dataSource = remember { UserSwitcherDataSourceImpl() }
-                val loginActions = remember { LoginActionsDataSourceImpl() }
-                UserSwitcherView(
-                    userSwitcherNav = userSwitcherNav,
-                    dataSource = dataSource,
-                    loginActions = loginActions,
-                )
-              }
-              composable<PermissionsRoute> {
-                PermissionsView(
-                    backTo<SettingsRoute>(),
-                    { navController.navigate(TaildropDirRoute) },
-                    { navController.navigate(NotificationsRoute) },
-                )
-              }
-              composable<TaildropDirRoute> {
-                TaildropDirView(
-                    backTo<PermissionsRoute>(),
-                    directoryPickerLauncher,
-                    permissionsViewModel,
-                )
-              }
-              composable<NotificationsRoute> {
-                NotificationsView(backTo<PermissionsRoute>(), ::openApplicationSettings)
-              }
-              composable<IntroRoute>(exitTransition = { fadeOut(animationSpec = tween(150)) }) {
-                IntroView(backTo<MainRoute>())
-              }
-              composable<LoginWithAuthKeyRoute> {
-                val dataSource = remember { LoginActionsDataSourceImpl() }
-                LoginWithAuthKeyView(
-                    customLoginNav = customLoginNav,
-                    dataSource = dataSource,
-                )
-              }
-              composable<LoginWithCustomControlRoute> {
-                val dataSource = remember { LoginActionsDataSourceImpl() }
-                LoginWithCustomControlURLView(
-                    customLoginNav = customLoginNav,
-                    dataSource = dataSource,
-                )
-              }
-            }
-            if (isIntroScreenViewedSet()) {
-              navController.navigate(IntroRoute)
-              setIntroScreenViewed(true)
-            }
-          }
-        }
-        // Login actions are app wide.  If we are told about a browse-to-url, we should render it
-        // over whatever screen we happen to be on.
-        loginQRCode.collectAsState().value?.let {
-          LoginQRView(
-              onDismiss = { loginQRCode.set(null) },
-              dataSource = loginQRDataSource,
-          )
-        }
-      }
-    }
-  }
-
-  init {
-    // Watch the model's browseToURL and launch the browser when it changes or
-    // pop up a QR code to scan
+    waitingForPermission = savedInstanceState?.getBoolean("waitingForPermission") ?: false
+    mayRequestPermission = savedInstanceState?.getBoolean("mayRequestPermission") ?: true
+    loggedOutHere = savedInstanceState?.getBoolean("loggedOutHere") ?: false
+    buildScreen()
     lifecycleScope.launch {
-      Notifier.browseToURL.collect { url ->
-        url?.let {
-          when (useQRCodeLogin()) {
-            false -> Dispatchers.Main.run { login(it) }
-            true -> loginQRCode.set(it)
-          }
-        }
-      }
-    }
-    // Once we see a loginFinished event, clear the QR code which will dismiss the QR dialog.
-    lifecycleScope.launch { Notifier.loginFinished.collect { _ -> loginQRCode.set(null) } }
-  }
-
-  private fun showOtherVPNConflictDialog() {
-    AlertDialog.Builder(this)
-        .setTitle(R.string.vpn_permission_denied)
-        .setMessage(R.string.multiple_vpn_explainer)
-        .setPositiveButton(R.string.go_to_settings) { _, _ ->
-          // Intent to open the VPN settings
-          val intent = Intent(Settings.ACTION_VPN_SETTINGS)
-          startActivity(intent)
-        }
-        .setNegativeButton(R.string.cancel, null)
-        .show()
-  }
-
-  fun isAnotherVpnActive(context: Context): Boolean {
-    val connectivityManager =
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    val activeNetwork = connectivityManager.activeNetwork
-    if (activeNetwork != null) {
-      val networkCapabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
-      if (
-          networkCapabilities != null &&
-              networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-      ) {
-        return true
-      }
-    }
-    return false
-  }
-
-  // Returns true if we should render a QR code instead of launching a browser
-  // for login requests
-  private fun useQRCodeLogin(): Boolean {
-    return AndroidTVUtil.isAndroidTV()
-  }
-
-  override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(intent)
-    if (intent.getBooleanExtra(START_AT_ROOT, false)) {
-      if (this::navController.isInitialized) {
-        val previousEntry = navController.previousBackStackEntry
-        TSLog.d("MainActivity", "onNewIntent: previousBackStackEntry = $previousEntry")
-        if (previousEntry != null) {
-          navController.popBackStack<MainRoute>(inclusive = false)
-        } else {
-          TSLog.e(
-              "MainActivity",
-              "onNewIntent: No previous back stack entry, navigating directly to 'main'",
-          )
-          navController.navigate(MainRoute) { popUpTo<MainRoute> { inclusive = true } }
-        }
-      }
-    }
-    deepLinkUri(intent)?.let { uri ->
-      val nav = deepLinkNavigator
-      if (nav != null) {
-        if (!nav.handle(uri)) {
-          TSLog.d(TAG, "Deep link handler returned false for $uri")
-        }
-      } else {
-        pendingDeepLink = uri
+      repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        combine(app.liteSession.snapshot, app.liteSession.self, app.liteSession.vpnActive) { _, _, _
+              ->
+              Unit
+            }
+            .collect { render() }
       }
     }
   }
 
-  private fun deepLinkUri(intent: Intent?): Uri? {
-    if (intent?.action != Intent.ACTION_VIEW) return null
-    val uri = intent.data ?: return null
-    if (uri.scheme != "tailscale" || uri.host != "navigate") return null
-    return uri
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putBoolean("waitingForPermission", waitingForPermission)
+    outState.putBoolean("mayRequestPermission", mayRequestPermission)
+    outState.putBoolean("loggedOutHere", loggedOutHere)
   }
 
-  private fun login(urlString: String) {
-    // Launch coroutine to listen for state changes. When the user completes login, relaunch
-    // MainActivity to bring the app back to focus.
-    App.get().applicationScope.launch {
-      try {
-        Notifier.state.collect { state ->
-          if (state > Ipn.State.NeedsMachineAuth) {
-            // Clear URL because if MainActivity is destroyed while backgrounded, the new instance
-            // would hold the old auth URL
-            Notifier.browseToURL.set(null)
-            val intent =
-                Intent(applicationContext, MainActivity::class.java).apply {
-                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                  action = Intent.ACTION_MAIN
-                  addCategory(Intent.CATEGORY_LAUNCHER)
-                  putExtra(START_AT_ROOT, true)
-                }
-            startActivity(intent)
-            // Cancel coroutine once we've logged in
-            this@launch.cancel()
-          }
-        }
-      } catch (e: Exception) {
-        TSLog.e(TAG, "Login: failed to start MainActivity: $e")
+  private fun render() {
+    val (state, url) = app.liteSession.snapshot.value
+    val permission = VpnService.prepare(this)
+    action.visibility = View.GONE
+    details.text = ""
+    showQr(if (permission == null && state == Ipn.State.NeedsLogin) url else null)
+
+    if (permission != null) {
+      vpnStarted = false
+      status.setText(R.string.vpn_permission_needed)
+      showAction(R.string.connect_to_vpn) {
+        if (!waitingForPermission) requestVpnPermission(permission)
       }
+      if (mayRequestPermission && !waitingForPermission) requestVpnPermission(permission)
+      return
     }
-    val url = urlString.toUri()
+
+    if (state.hasLiteSession()) {
+      loginRequested = false
+      loginFailed = false
+      loginTimeout?.cancel()
+      if (!vpnStarted && !loggingOut) {
+        vpnStarted = true
+        app.startVPN()
+      }
+      status.setText(
+          if (logoutFailed) R.string.logout_failed
+          else liteStatusMessage(state, app.liteSession.vpnActive.value),
+      )
+      val self = app.liteSession.self.value
+      details.text = deviceDetails(self)
+      showAction(R.string.log_out, enabled = !loggingOut) { logout() }
+    } else if (state == Ipn.State.NeedsLogin) {
+      vpnStarted = false
+      status.setText(
+          when {
+            url != null -> R.string.lite_scan_qr
+            loginFailed -> R.string.lite_qr_retry
+            loggedOutHere -> R.string.please_login
+            else -> R.string.lite_waiting_for_qr
+          },
+      )
+      if (url != null) {
+        loginTimeout?.cancel()
+        details.text = url
+      } else if (loginFailed || loggedOutHere) {
+        showAction(R.string.lite_sign_in) { startLogin() }
+      } else if (!loginRequested && !loggingOut) {
+        startLogin()
+      }
+    } else {
+      status.setText(liteStatusMessage(state, false))
+    }
+  }
+
+  private fun requestVpnPermission(permission: Intent) {
+    mayRequestPermission = false
+    waitingForPermission = true
     try {
-      val customTabsIntent = CustomTabsIntent.Builder().build()
-      customTabsIntent.launchUrl(this, url)
-    } catch (e: Exception) {
-      // Fallback to a regular browser if CustomTabsIntent fails
-      try {
-        val fallbackIntent = Intent(Intent.ACTION_VIEW, url)
-        startActivity(fallbackIntent)
-      } catch (e: Exception) {
-        TSLog.e(TAG, "Login: failed to open browser: $e")
+      vpnPermission.launch(permission)
+    } catch (_: ActivityNotFoundException) {
+      waitingForPermission = false
+    }
+  }
+
+  private fun startLogin() {
+    loginRequested = true
+    loggedOutHere = false
+    loginFailed = false
+    status.setText(R.string.lite_waiting_for_qr)
+    action.visibility = View.GONE
+    LoginActionsDataSourceImpl().login(app.applicationScope) { result ->
+      if (result.isFailure) {
+        lifecycleScope.launch { handleLoginTimeout() }
+      }
+    }
+    loginTimeout?.cancel()
+    loginTimeout = lifecycleScope.launch {
+      delay(25_000)
+      handleLoginTimeout()
+    }
+  }
+
+  private fun handleLoginTimeout() {
+    val (state, url) = app.liteSession.snapshot.value
+    if (state == Ipn.State.NeedsLogin && url == null) {
+      loginFailed = true
+      render()
+    }
+  }
+
+  private fun logout() {
+    loggingOut = true
+    logoutFailed = false
+    loggedOutHere = true
+    action.isEnabled = false
+    Client(app.applicationScope).logout { result ->
+      if (result.isSuccess) {
+        app.rememberVpnSession(false)
+        app.liteSession.clearLoginUrl()
+        app.stopService(Intent(app, IPNService::class.java))
+      }
+      lifecycleScope.launch {
+        loggingOut = false
+        logoutFailed = result.isFailure
+        loggedOutHere = result.isSuccess
+        render()
       }
     }
   }
 
-  override fun onResume() {
-    super.onResume()
-    val restrictionsManager =
-        this.getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
-    lifecycleScope.launch(Dispatchers.IO) { MDMSettings.update(App.get(), restrictionsManager) }
+  private fun showQr(url: String?) {
+    if (qrUrl != url) {
+      qrUrl = url
+      qr.setImageBitmap(url?.let(::qrBitmap))
+    }
+    qr.visibility = if (url == null) View.GONE else View.VISIBLE
   }
 
-  override fun onStop() {
-    super.onStop()
-    val restrictionsManager =
-        this.getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager
-    lifecycleScope.launch(Dispatchers.IO) { MDMSettings.update(App.get(), restrictionsManager) }
-  }
-
-  private fun openApplicationSettings() {
-    val intent =
-        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-          putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+  private fun qrBitmap(url: String): Bitmap {
+    val size = 320
+    val matrix = QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, size, size)
+    val pixels =
+        IntArray(size * size) { index ->
+          if (matrix[index % size, index / size]) Color.BLACK else Color.WHITE
         }
-    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    startActivity(intent)
+    return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
   }
 
-  private fun isIntroScreenViewedSet(): Boolean {
-    return !getSharedPreferences("introScreen", Context.MODE_PRIVATE).getBoolean("seen", false)
+  private fun showAction(label: Int, enabled: Boolean = true, onClick: () -> Unit) {
+    action.setText(label)
+    action.isEnabled = enabled
+    action.setOnClickListener { onClick() }
+    action.visibility = View.VISIBLE
   }
 
-  private fun setIntroScreenViewed(seen: Boolean) {
-    getSharedPreferences("introScreen", Context.MODE_PRIVATE)
-        .edit()
-        .putBoolean("seen", seen)
-        .apply()
+  private fun buildScreen() {
+    val content =
+        LinearLayout(this).apply {
+          gravity = Gravity.CENTER_HORIZONTAL
+          orientation = LinearLayout.VERTICAL
+          setPadding(dp(16), dp(24), dp(16), dp(24))
+        }
+    status =
+        TextView(this).apply {
+          gravity = Gravity.CENTER
+          textSize = 24f
+          setText(R.string.lite_starting)
+        }
+    qr =
+        ImageView(this).apply {
+          contentDescription = getString(R.string.lite_scan_qr)
+          scaleType = ImageView.ScaleType.FIT_CENTER
+          visibility = View.GONE
+        }
+    details =
+        TextView(this).apply {
+          gravity = Gravity.CENTER
+          textSize = 17f
+          setTextIsSelectable(true)
+        }
+    action = Button(this).apply { visibility = View.GONE }
+    val qrSize = (resources.displayMetrics.widthPixels - dp(32)).coerceIn(dp(144), dp(320))
+    content.addView(status, MATCH_PARENT, WRAP_CONTENT)
+    content.addView(qr, LinearLayout.LayoutParams(qrSize, qrSize).apply { topMargin = dp(12) })
+    content.addView(details, MATCH_PARENT, WRAP_CONTENT)
+    content.addView(action, WRAP_CONTENT, WRAP_CONTENT)
+    setContentView(
+        ScrollView(this).apply {
+          isFillViewport = true
+          addView(content)
+        }
+    )
   }
+
+  private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
 
-class VpnPermissionContract : ActivityResultContract<Intent, Boolean>() {
-  override fun createIntent(context: Context, input: Intent): Intent {
-    return input
-  }
-
-  override fun parseResult(resultCode: Int, intent: Intent?): Boolean {
-    return resultCode == Activity.RESULT_OK
-  }
+internal fun deviceDetails(status: IpnState.Status?): String {
+  val device = status?.Self ?: return ""
+  val name = device.DNSName.trimEnd('.').ifEmpty { device.HostName }
+  return (listOf(name) + (status.TailscaleIPs ?: device.TailscaleIPs.orEmpty()))
+      .filter(String::isNotBlank)
+      .joinToString("\n")
 }
+
+internal fun liteStatusMessage(state: Ipn.State, active: Boolean): Int =
+    when (state) {
+      Ipn.State.NoState -> R.string.lite_starting
+      Ipn.State.NeedsLogin -> R.string.please_login
+      Ipn.State.NeedsMachineAuth -> R.string.lite_approval_pending
+      Ipn.State.Starting -> R.string.lite_connecting
+      Ipn.State.Running -> if (active) R.string.connected else R.string.lite_connecting
+      else -> R.string.not_connected
+    }
