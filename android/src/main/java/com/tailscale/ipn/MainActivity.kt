@@ -241,7 +241,8 @@ class MainActivity : ComponentActivity() {
           setTextIsSelectable(true)
         }
     action = Button(this).apply { visibility = View.GONE }
-    val qrSize = (resources.displayMetrics.widthPixels - dp(32)).coerceIn(dp(144), dp(320))
+    val screen = resources.configuration
+    val qrSize = dp(liteQrSizeDp(screen.screenWidthDp, screen.screenHeightDp))
     content.addView(status, MATCH_PARENT, WRAP_CONTENT)
     content.addView(qr, LinearLayout.LayoutParams(qrSize, qrSize).apply { topMargin = dp(12) })
     content.addView(details, MATCH_PARENT, WRAP_CONTENT)
@@ -256,6 +257,9 @@ class MainActivity : ComponentActivity() {
 
   private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
+
+internal fun liteQrSizeDp(width: Int, height: Int): Int =
+    minOf(320, width - 32, height * 3 / 5).coerceAtLeast(1)
 
 internal fun deviceDetails(status: IpnState.Status?): String {
   val device = status?.Self ?: return ""

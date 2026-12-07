@@ -55,6 +55,13 @@ class LiteSessionTest {
   }
 
   @Test
+  fun qrLeavesRoomForTitleAndUrlOnShortOrNarrowScreens() {
+    assertEquals(216, liteQrSizeDp(640, 360))
+    assertEquals(320, liteQrSizeDp(960, 540))
+    assertEquals(208, liteQrSizeDp(240, 640))
+  }
+
+  @Test
   fun selfRenameUpdatesDisplayedDeviceWithoutChangingConnectionState() {
     val json = Json { ignoreUnknownKeys = true }
     val initial =
