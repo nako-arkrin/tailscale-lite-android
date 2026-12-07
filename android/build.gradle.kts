@@ -23,7 +23,10 @@ android {
     applicationId = "com.arkrin.tailscalelite"
     minSdk = 26
     targetSdk = providers.gradleProperty("androidApiLevel").get().toInt()
-    ndk { abiFilters += setOf("armeabi-v7a", "arm64-v8a") }
+    ndk {
+      abiFilters +=
+          providers.gradleProperty("androidAbis").orElse("armeabi-v7a,arm64-v8a").get().split(",")
+    }
 
     versionCode = computeVersionCode()
     versionName = getVersionProperty("VERSION_LONG")

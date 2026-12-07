@@ -69,6 +69,7 @@ UNSTRIPPED_AAR := android/libs/libtailscale_unstripped.aar
 # we extract debug symbols.
 ifeq ($(GOMOBILE_TARGET),android/amd64)
 GOJNI_SO_PATH := jni/x86_64/libgojni.so
+DEBUG_APK_ABI_FLAG := -PandroidAbis=x86_64
 else
 GOJNI_SO_PATH := jni/arm64-v8a/libgojni.so
 endif
@@ -171,7 +172,7 @@ apk: $(DEBUG_APK)
 tailscale-debug: $(DEBUG_APK)
 
 $(DEBUG_APK): libtailscale debug-symbols version gradle-dependencies build-unstripped-aar
-	(cd android && ./gradlew test assembleDebug)
+	(cd android && ./gradlew test assembleDebug $(DEBUG_APK_ABI_FLAG))
 	install -C android/build/outputs/apk/debug/android-debug.apk $@
 
 # Builds the release AAB and signs it (phone/tablet/chromeOS variant)
@@ -494,14 +495,14 @@ android-integration-test: docker-tailscale-debug android-integration-test-run ##
 
 .PHONY: android-integration-test-run
 android-integration-test-run: docker-build-android-integration-image docker-android-integration-dir ## Run adb-backed Android integration tests in Docker using existing APK
-	$(call run-androidvmtest,-run '^TestAndroid' -skip '^TestAndroidSmoke$$')
+	$(call run-androidvmtest,-run '^TestAndroidLiteLaunch$$')
 
 .PHONY: android-smoke-test
 android-smoke-test: docker-tailscale-debug android-smoke-test-run ## Build APK and run the Android UI smoke test in Docker
 
 .PHONY: android-smoke-test-run
 android-smoke-test-run: docker-build-android-integration-image docker-android-integration-dir ## Run the Android UI smoke test in Docker using existing APK
-	$(call run-androidvmtest,-run '^TestAndroidSmoke$$')
+	$(call run-androidvmtest,-run '^TestAndroidLiteQR$$')
 
 .PHONY: docker-remove-build-image
 docker-remove-build-image: ## Removes the current docker build image
