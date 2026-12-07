@@ -80,24 +80,23 @@ class MainActivity : ComponentActivity() {
 
   private fun render() {
     val (state, url, self) = app.liteSession.snapshot.value
-    val permission = VpnService.prepare(this)
     details.text = ""
-    showQr(if (permission == null && state == Ipn.State.NeedsLogin) url else null)
-
-    if (permission != null) {
-      vpnStarted = false
-      status.setText(R.string.vpn_permission_needed)
-      showAction(R.string.connect_to_vpn) {
-        if (!waitingForPermission) requestVpnPermission(permission)
-      }
-      if (mayRequestPermission && !waitingForPermission) requestVpnPermission(permission)
-      return
-    }
+    showQr(if (state == Ipn.State.NeedsLogin) url else null)
 
     if (state.hasLiteSession()) {
       loginRequested = false
       loginFailed = false
       loginTimeout?.cancel()
+      val permission = VpnService.prepare(this)
+      if (permission != null) {
+        vpnStarted = false
+        status.setText(R.string.vpn_permission_needed)
+        showAction(R.string.connect_to_vpn, enabled = !waitingForPermission) {
+          if (!waitingForPermission) requestVpnPermission(permission)
+        }
+        if (mayRequestPermission && !waitingForPermission) requestVpnPermission(permission)
+        return
+      }
       if (!vpnStarted && !loggingOut) {
         vpnStarted = true
         app.startVPN()
@@ -151,7 +150,7 @@ class MainActivity : ComponentActivity() {
     loginFailed = false
     status.setText(R.string.lite_waiting_for_qr)
     action.visibility = View.GONE
-    LoginActionsDataSourceImpl().login(app.applicationScope) { result ->
+    LoginActionsDataSourceImpl(startForegroundService = false).login(app.applicationScope) { result ->
       if (result.isFailure) {
         lifecycleScope.launch { handleLoginTimeout() }
       }

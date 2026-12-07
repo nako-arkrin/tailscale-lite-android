@@ -35,7 +35,7 @@ interface CustomControlURLLoginDataSource {
   )
 }
 
-class LoginActionsDataSourceImpl :
+class LoginActionsDataSourceImpl(private val startForegroundService: Boolean = true) :
     LoginActionsDataSource, AuthKeyLoginDataSource, CustomControlURLLoginDataSource {
   private val tag = "AndroidLoginActionsDataSource"
 
@@ -67,7 +67,7 @@ class LoginActionsDataSourceImpl :
     // does not freeze the process or cut network access while the user is in the browser
     // completing auth. The foreground service transitions to a full VPN service later when
     // startVPN() is called after the backend reaches Running state.
-    UninitializedApp.get().startForegroundForLogin()
+    if (startForegroundService) UninitializedApp.get().startForegroundForLogin()
     val client = Client(scope)
 
     val finalMaskedPrefs = maskedPrefs?.deepCopy() ?: Ipn.MaskedPrefs()
