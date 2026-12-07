@@ -46,6 +46,49 @@ class LiteSessionTest {
   }
 
   @Test
+  fun bootAndStickyRestartRespectTheSavedConnectionSwitch() {
+    assertTrue(liteShouldResumeVpn(authenticated = true, enabled = true))
+    assertFalse(liteShouldResumeVpn(authenticated = true, enabled = false))
+    assertFalse(liteShouldResumeVpn(authenticated = false, enabled = true))
+  }
+
+  @Test
+  fun peerNotificationsSeedUpdateAndRemoveDevicesByNodeId() {
+    val json = Json { ignoreUnknownKeys = true }
+    val initial =
+        json.decodeFromString<LitePeerEvent>(
+            """{"State":6,"InitialStatus":{"Self":{"NodeID":1},"Peer":{
+          "peer-a":{"NodeID":2,"DNSName":"old.ts.net.","InNetworkMap":true,"TailscaleIPs":["fd7a::2","100.64.0.2"]},
+          "peer-b":{"NodeID":3,"HostName":"ipv6-only","InNetworkMap":true,"TailscaleIPs":["fd7a::3"]},
+          "stale":{"NodeID":4,"DNSName":"stale.ts.net.","TailscaleIPs":["100.64.0.4"]}
+        }}}"""
+        )
+    val deltas =
+        json.decodeFromString<LitePeerEvent>(
+            """{"PeersChanged":[{"ID":2,"Name":"renamed.ts.net.","Addresses":["100.64.0.8/32"]},
+          {"ID":5,"Hostinfo":{"Hostname":"new-host"},"Addresses":["100.64.0.5/32"]}],"PeersRemoved":[3]}"""
+        )
+    val seeded = emptyMap<Long, LitePeer>().withEvent(initial)
+    assertEquals(
+        mapOf(2L to LitePeer("old.ts.net", "100.64.0.2"), 3L to LitePeer("ipv6-only", "fd7a::3")),
+        seeded,
+    )
+    val updated = seeded.withEvent(deltas)
+    assertEquals(
+        mapOf(
+            2L to LitePeer("renamed.ts.net", "100.64.0.8"),
+            5L to LitePeer("new-host", "100.64.0.5"),
+        ),
+        updated,
+    )
+    assertEquals(
+        emptyMap<Long, LitePeer>(),
+        updated.withEvent(LitePeerEvent(State = Ipn.State.NeedsLogin.value)),
+    )
+    assertEquals(seeded, updated.withEvent(initial))
+  }
+
+  @Test
   fun displaysOnlyThisDeviceNameAndAddressesAndWaitsForTunnel() {
     val self = IpnState.PeerStatus(DNSName = "box.tailnet.ts.net.")
     val status = IpnState.Status(Self = self, TailscaleIPs = listOf("100.64.0.1", "fd7a::1"))

@@ -17,6 +17,7 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,7 +32,10 @@ import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.IpnState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -42,6 +46,8 @@ class MainActivity : ComponentActivity() {
   private lateinit var qr: ImageView
   private lateinit var action: Button
   private lateinit var logoutAction: Button
+  private lateinit var vpnSwitch: Switch
+  private lateinit var peersView: TextView
   private var qrUrl: String? = null
   private var waitingForPermission = false
   private var mayRequestPermission = true
@@ -56,6 +62,7 @@ class MainActivity : ComponentActivity() {
   private val vpnPermission =
       registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         waitingForPermission = false
+        if (VpnService.prepare(this) != null) app.setLiteVpnEnabled(false)
         render()
       }
 
@@ -67,14 +74,28 @@ class MainActivity : ComponentActivity() {
     buildScreen()
     lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.RESUMED) {
-        combine(
-                app.liteSession.snapshot,
-                app.liteSession.vpnActive,
-                NetworkChangeCallback.networkAvailable,
-            ) { _, _, _ ->
-              Unit
-            }
-            .collect { render() }
+        launch {
+          combine(
+                  app.liteSession.snapshot,
+                  app.liteSession.vpnActive,
+                  NetworkChangeCallback.networkAvailable,
+                  app.liteVpnEnabled,
+              ) { _, _, _, _ ->
+                Unit
+              }
+              .collect { render() }
+        }
+        launch {
+          app.liteSession.snapshot
+              .map { it.state.hasLiteSession() }
+              .distinctUntilChanged()
+              .collectLatest { signedIn ->
+                renderPeers(emptyList())
+                if (signedIn) {
+                  app.watchLitePeers().collect { renderPeers(it.values) }
+                }
+              }
+        }
       }
     }
   }
@@ -89,6 +110,9 @@ class MainActivity : ComponentActivity() {
   private fun render() {
     val (state, url, self) = app.liteSession.snapshot.value
     val signedIn = state.hasLiteSession()
+    vpnSwitch.visibility = if (signedIn) View.VISIBLE else View.GONE
+    vpnSwitch.isEnabled = !waitingForPermission && !loggingOut
+    vpnSwitch.isChecked = app.liteVpnEnabled.value
     logoutAction.visibility = if (signedIn) View.VISIBLE else View.GONE
     logoutAction.isEnabled = !loggingOut
     details.text = ""
@@ -103,19 +127,21 @@ class MainActivity : ComponentActivity() {
       loginFailed = false
       loginTimeout?.cancel()
       details.text = deviceDetails(self)
+      action.visibility = View.GONE
+      if (!app.liteVpnEnabled.value) {
+        vpnStarted = false
+        status.setText(if (logoutFailed) R.string.logout_failed else R.string.not_connected)
+        return
+      }
       val permission = VpnService.prepare(this)
       if (permission != null) {
         vpnStarted = false
         status.setText(if (logoutFailed) R.string.logout_failed else R.string.vpn_permission_needed)
-        showAction(R.string.connect_to_vpn, enabled = !waitingForPermission && !loggingOut) {
-          if (!waitingForPermission) requestVpnPermission(permission)
-        }
         if (mayRequestPermission && !waitingForPermission && !loggingOut) {
           requestVpnPermission(permission)
         }
         return
       }
-      action.visibility = View.GONE
       if (!vpnStarted && !loggingOut) {
         vpnStarted = true
         app.startVPN()
@@ -158,6 +184,7 @@ class MainActivity : ComponentActivity() {
       vpnPermission.launch(permission)
     } catch (_: ActivityNotFoundException) {
       waitingForPermission = false
+      app.setLiteVpnEnabled(false)
     }
   }
 
@@ -234,6 +261,15 @@ class MainActivity : ComponentActivity() {
     action.visibility = View.VISIBLE
   }
 
+  private fun renderPeers(peers: Collection<LitePeer>) {
+    peersView.visibility = if (peers.isEmpty()) View.GONE else View.VISIBLE
+    peersView.text =
+        peers
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            .joinToString("\n") { getString(R.string.lite_peer_row, it.name, it.address) }
+            .let { if (it.isEmpty()) it else getString(R.string.lite_peer_list, it) }
+  }
+
   private fun buildScreen() {
     val content =
         LinearLayout(this).apply {
@@ -268,6 +304,25 @@ class MainActivity : ComponentActivity() {
           setTextIsSelectable(true)
         }
     action = Button(this).apply { visibility = View.GONE }
+    vpnSwitch =
+        Switch(this).apply {
+          setText(R.string.lite_vpn_switch)
+          setSwitchPadding(dp(12))
+          visibility = View.GONE
+          setOnCheckedChangeListener { _, checked ->
+            if (checked == app.liteVpnEnabled.value) return@setOnCheckedChangeListener
+            if (checked) mayRequestPermission = true
+            app.setLiteVpnEnabled(checked)
+            render()
+          }
+        }
+    peersView =
+        TextView(this).apply {
+          textSize = 17f
+          setPadding(0, dp(16), 0, 0)
+          setTextIsSelectable(true)
+          visibility = View.GONE
+        }
     logoutAction =
         Button(this).apply {
           setText(R.string.log_out)
@@ -280,8 +335,10 @@ class MainActivity : ComponentActivity() {
     content.addView(offlineWarning, MATCH_PARENT, WRAP_CONTENT)
     content.addView(qr, LinearLayout.LayoutParams(qrSize, qrSize).apply { topMargin = dp(12) })
     content.addView(details, MATCH_PARENT, WRAP_CONTENT)
+    content.addView(vpnSwitch, WRAP_CONTENT, WRAP_CONTENT)
     content.addView(action, WRAP_CONTENT, WRAP_CONTENT)
     content.addView(logoutAction, WRAP_CONTENT, WRAP_CONTENT)
+    content.addView(peersView, WRAP_CONTENT, WRAP_CONTENT)
     setContentView(
         ScrollView(this).apply {
           isFillViewport = true
