@@ -2,6 +2,7 @@ package com.tailscale.ipn
 
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.IpnState
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -9,6 +10,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiteSessionTest {
+  private fun LiteSession.Snapshot.withEvent(
+      state: Ipn.State?,
+      url: String?,
+  ): LiteSession.Snapshot = withEvent(LiteSession.Event(State = state?.value, BrowseToURL = url))
+
   @Test
   fun loginUrlPersistsDuringSignInAndClearsAfterAuthentication() {
     val url = "https://login.tailscale.com/a/test"
@@ -43,5 +49,28 @@ class LiteSessionTest {
     assertEquals("box.tailnet.ts.net\n100.64.0.1\nfd7a::1", deviceDetails(status))
     assertFalse(liteStatusMessage(Ipn.State.Running, false) == R.string.connected)
     assertTrue(liteStatusMessage(Ipn.State.Running, true) == R.string.connected)
+  }
+
+  @Test
+  fun selfRenameUpdatesDisplayedDeviceWithoutChangingConnectionState() {
+    val json = Json { ignoreUnknownKeys = true }
+    val initial =
+        json.decodeFromString<LiteSession.Event>(
+            """{"State":6,"InitialStatus":{"Self":{"DNSName":"old.ts.net."},"TailscaleIPs":["100.64.0.1"]}}"""
+        )
+    val rename =
+        json.decodeFromString<LiteSession.Event>(
+            """{"SelfChange":{"Name":"new.ts.net.","Addresses":["100.64.0.1/32","fd7a::1/128"]}}"""
+        )
+    val before = LiteSession.Snapshot().withEvent(initial)
+    val after = before.withEvent(rename)
+    assertEquals("old.ts.net\n100.64.0.1", deviceDetails(before.self))
+    assertEquals(Ipn.State.Running, after.state)
+    assertEquals("new.ts.net\n100.64.0.1\nfd7a::1", deviceDetails(after.self))
+    assertNull(after.withEvent(Ipn.State.NeedsLogin, null).self)
+
+    val beforeRunning =
+        LiteSession.Snapshot().withEvent(Ipn.State.NeedsLogin, null).withEvent(rename)
+    assertEquals(after.self, beforeRunning.withEvent(Ipn.State.Running, null).self)
   }
 }

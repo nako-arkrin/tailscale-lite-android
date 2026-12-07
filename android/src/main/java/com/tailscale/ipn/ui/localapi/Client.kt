@@ -84,10 +84,6 @@ class Client(
     get(Endpoint.STATUS, responseHandler = responseHandler)
   }
 
-  fun statusWithoutPeers(responseHandler: StatusResponseHandler) {
-    get("${Endpoint.STATUS}?peers=false", responseHandler = responseHandler)
-  }
-
   fun ping(peer: Tailcfg.Node, responseHandler: PingResultHandler) {
     val ip = (peer.primaryIPv4Address ?: peer.primaryIPv6Address).orEmpty()
     if (ip.isEmpty()) {

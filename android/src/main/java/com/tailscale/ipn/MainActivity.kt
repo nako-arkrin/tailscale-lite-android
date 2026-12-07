@@ -62,10 +62,7 @@ class MainActivity : ComponentActivity() {
     buildScreen()
     lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.RESUMED) {
-        combine(app.liteSession.snapshot, app.liteSession.self, app.liteSession.vpnActive) { _, _, _
-              ->
-              Unit
-            }
+        combine(app.liteSession.snapshot, app.liteSession.vpnActive) { _, _ -> Unit }
             .collect { render() }
       }
     }
@@ -79,7 +76,7 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun render() {
-    val (state, url) = app.liteSession.snapshot.value
+    val (state, url, self) = app.liteSession.snapshot.value
     val permission = VpnService.prepare(this)
     action.visibility = View.GONE
     details.text = ""
@@ -107,7 +104,6 @@ class MainActivity : ComponentActivity() {
           if (logoutFailed) R.string.logout_failed
           else liteStatusMessage(state, app.liteSession.vpnActive.value),
       )
-      val self = app.liteSession.self.value
       details.text = deviceDetails(self)
       showAction(R.string.log_out, enabled = !loggingOut) { logout() }
     } else if (state == Ipn.State.NeedsLogin) {

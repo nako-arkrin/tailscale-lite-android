@@ -1,6 +1,5 @@
 package com.tailscale.ipn
 
-import com.tailscale.ipn.ui.localapi.Client
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.IpnState
 import com.tailscale.ipn.util.TSLog
@@ -23,15 +22,41 @@ internal fun Ipn.State.hasLiteSession(): Boolean =
         this == Ipn.State.Running
 
 internal class LiteSession(private val app: App) {
-  data class Snapshot(val state: Ipn.State = Ipn.State.NoState, val loginUrl: String? = null)
+  data class Snapshot(
+      val state: Ipn.State = Ipn.State.NoState,
+      val loginUrl: String? = null,
+      val self: IpnState.Status? = null,
+  )
 
-  @Serializable private data class Event(val State: Int? = null, val BrowseToURL: String? = null)
+  @Serializable
+  internal data class Event(
+      val State: Int? = null,
+      val BrowseToURL: String? = null,
+      val InitialStatus: IpnState.Status? = null,
+      val SelfChange: SelfNode? = null,
+  ) {
+    val state: Ipn.State?
+      get() = State?.let { Ipn.State.fromInt(it) }
+  }
+
+  @Serializable
+  internal data class SelfNode(
+      val Name: String = "",
+      val Addresses: List<String>? = null,
+      val Hostinfo: HostInfo? = null,
+  ) {
+    @Serializable data class HostInfo(val Hostname: String? = null)
+
+    fun status(): IpnState.Status =
+        IpnState.Status(
+            Self = IpnState.PeerStatus(DNSName = Name, HostName = Hostinfo?.Hostname.orEmpty()),
+            TailscaleIPs = Addresses?.map { it.substringBefore('/') },
+        )
+  }
 
   private val json = Json { ignoreUnknownKeys = true }
   private val _snapshot = MutableStateFlow(Snapshot())
   val snapshot = _snapshot.asStateFlow()
-  private val _self = MutableStateFlow<IpnState.Status?>(null)
-  val self = _self.asStateFlow()
   val vpnActive = MutableStateFlow(false)
   private var watcher: NotificationManager? = null
 
@@ -39,30 +64,17 @@ internal class LiteSession(private val app: App) {
   fun start(backend: Application) {
     app.applicationScope.launch(Dispatchers.IO) {
       watcher =
-          backend.watchNotifications(2) { stream ->
+          backend.watchNotifications(NOTIFY_INITIAL_STATE or NOTIFY_INITIAL_STATUS) { stream ->
             runCatching {
               val event = json.decodeFromStream<Event>(stream.inputStream())
-              val state = event.State?.let { Ipn.State.fromInt(it) }
+              val state = event.state
               if (state != null && state != Ipn.State.NoState) {
                 app.rememberVpnSession(state.hasLiteSession())
               }
-              _snapshot.update { it.withEvent(state, event.BrowseToURL) }
+              _snapshot.update { it.withEvent(event) }
             }
                 .onFailure { TSLog.e("LiteSession", "Could not read backend notification") }
           }
-    }
-    app.applicationScope.launch {
-      snapshot.collect { (state) ->
-        if (!state.hasLiteSession()) {
-          _self.value = null
-        } else {
-          Client(app.applicationScope).statusWithoutPeers { result ->
-            if (snapshot.value.state == state) {
-              result.onSuccess { _self.value = it }
-            }
-          }
-        }
-      }
     }
   }
 
@@ -73,15 +85,26 @@ internal class LiteSession(private val app: App) {
   fun stop() {
     watcher?.stop()
   }
+
+  private companion object {
+    const val NOTIFY_INITIAL_STATE = 1L shl 1
+    const val NOTIFY_INITIAL_STATUS = 1L shl 14
+  }
 }
 
-internal fun LiteSession.Snapshot.withEvent(state: Ipn.State?, url: String?): LiteSession.Snapshot {
-  val next = state ?: this.state
+internal fun LiteSession.Snapshot.withEvent(event: LiteSession.Event): LiteSession.Snapshot {
+  val next = event.state ?: state
   val nextUrl =
       if (next == Ipn.State.NeedsLogin) {
-        url?.takeIf { it.startsWith("https://") } ?: loginUrl
+        event.BrowseToURL?.takeIf { it.startsWith("https://") } ?: loginUrl
       } else {
         null
       }
-  return LiteSession.Snapshot(next, nextUrl)
+  val nextSelf =
+      if (state.hasLiteSession() && !next.hasLiteSession()) {
+        null
+      } else {
+        event.SelfChange?.status() ?: event.InitialStatus ?: self
+      }
+  return LiteSession.Snapshot(next, nextUrl, nextSelf)
 }
