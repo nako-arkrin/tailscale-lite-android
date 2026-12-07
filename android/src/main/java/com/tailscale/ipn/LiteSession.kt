@@ -7,8 +7,14 @@ import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.IpnState
 import com.tailscale.ipn.util.TSLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -23,6 +29,9 @@ internal fun Ipn.State.hasLiteSession(): Boolean =
         this == Ipn.State.Stopped ||
         this == Ipn.State.Starting ||
         this == Ipn.State.Running
+
+internal fun liteShouldResumeVpn(authenticated: Boolean, enabled: Boolean): Boolean =
+    authenticated && enabled
 
 internal class LiteSession(private val app: App) {
   data class Snapshot(
@@ -74,6 +83,13 @@ internal class LiteSession(private val app: App) {
               if (state != null && state != Ipn.State.NoState) {
                 app.rememberVpnSession(state.hasLiteSession())
               }
+              if (
+                  state?.hasLiteSession() == true &&
+                      _snapshot.value.state == Ipn.State.NeedsLogin &&
+                      !app.liteVpnEnabled.value
+              ) {
+                app.setWantRunning(false)
+              }
               _snapshot.update { it.withEvent(event) }
             }
                 .onFailure { TSLog.e("LiteSession", "Could not read backend notification") }
@@ -85,13 +101,38 @@ internal class LiteSession(private val app: App) {
     _snapshot.update { it.copy(loginUrl = null) }
   }
 
+  @OptIn(ExperimentalSerializationApi::class)
+  fun watchPeers(backend: Application) = callbackFlow {
+    val watcher =
+        backend.watchNotifications(
+            NOTIFY_INITIAL_STATE or
+                NOTIFY_INITIAL_STATUS or
+                NOTIFY_PEER_CHANGES or
+                NOTIFY_PEER_PATCHES or
+                NOTIFY_SUSPEND_WHEN_BEHIND
+        ) { stream ->
+          runCatching {
+            val event = json.decodeFromStream<LitePeerEvent>(stream.inputStream())
+            if (event.hasPeerUpdate()) trySendBlocking(event)
+          }
+              .onFailure { TSLog.e("LiteSession", "Could not read peer notification") }
+        }
+    awaitClose { watcher.stop() }
+  }
+      .runningFold(emptyMap<Long, LitePeer>()) { peers, event -> peers.withEvent(event) }
+      .distinctUntilChanged()
+      .flowOn(Dispatchers.IO)
+
   fun stop() {
     watcher?.stop()
   }
 
   private companion object {
     const val NOTIFY_INITIAL_STATE = 1L shl 1
+    const val NOTIFY_PEER_CHANGES = 1L shl 12
     const val NOTIFY_INITIAL_STATUS = 1L shl 14
+    const val NOTIFY_PEER_PATCHES = 1L shl 15
+    const val NOTIFY_SUSPEND_WHEN_BEHIND = 1L shl 19
   }
 }
 

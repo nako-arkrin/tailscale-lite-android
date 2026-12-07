@@ -42,10 +42,17 @@ import java.net.NetworkInterface
 import java.security.GeneralSecurityException
 import java.util.Collections
 import java.util.Locale
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -79,6 +86,7 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
   private lateinit var connectivityManager: ConnectivityManager
   private lateinit var app: libtailscale.Application
   internal val liteSession = LiteSession(this)
+  private val runningPreferenceLock = Mutex()
   override val viewModelStore: ViewModelStore
     get() = appViewModelStore
 
@@ -150,7 +158,16 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
   }
 
   fun setWantRunning(wantRunning: Boolean, onSuccess: (() -> Unit)? = null) {
-    val callback: (Result<Ipn.Prefs>) -> Unit = { result ->
+    applicationScope.launch(Dispatchers.Main.immediate) {
+      val result = runningPreferenceLock.withLock {
+        suspendCancellableCoroutine<Result<Ipn.Prefs>> { continuation ->
+          Client(applicationScope).editPrefs(
+              Ipn.MaskedPrefs().apply { WantRunning = wantRunning }
+          ) {
+            continuation.resume(it)
+          }
+        }
+      }
       result.fold(
           onSuccess = { onSuccess?.invoke() },
           onFailure = { error ->
@@ -158,9 +175,17 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
           },
       )
     }
-    Client(applicationScope)
-        .editPrefs(Ipn.MaskedPrefs().apply { WantRunning = wantRunning }, callback)
   }
+
+  internal fun setLiteVpnEnabled(enabled: Boolean) {
+    rememberLiteVpnEnabled(enabled)
+    if (!enabled) {
+      setWantRunning(false)
+      stopService(Intent(this, IPNService::class.java))
+    }
+  }
+
+  internal fun watchLitePeers() = liteSession.watchPeers(app)
 
   // encryptToPref a byte array of data using the Jetpack Security
   // library and writes it to a global encrypted preference store.
@@ -446,6 +471,7 @@ open class UninitializedApp : Application() {
     // Key for shared preference that tracks whether or not we're able to start
     // the VPN (i.e. we're logged in and machine is authorized).
     private const val ABLE_TO_START_VPN_KEY = "ableToStartVPN"
+    private const val LITE_VPN_ENABLED_KEY = "liteVpnEnabled"
 
     // The value is 'disallowedApps' as it used to represent
     // only disallowed applications. This has been changed
@@ -489,7 +515,20 @@ open class UninitializedApp : Application() {
 
   /** This function can be called without initializing the App. */
   fun isAbleToStartVPN(): Boolean {
-    return getUnencryptedPrefs().getBoolean(ABLE_TO_START_VPN_KEY, false)
+    return liteShouldResumeVpn(
+        getUnencryptedPrefs().getBoolean(ABLE_TO_START_VPN_KEY, false),
+        liteVpnEnabled.value,
+    )
+  }
+
+  private val mutableLiteVpnEnabled by lazy {
+    MutableStateFlow(getUnencryptedPrefs().getBoolean(LITE_VPN_ENABLED_KEY, true))
+  }
+  internal val liteVpnEnabled by lazy { mutableLiteVpnEnabled.asStateFlow() }
+
+  protected fun rememberLiteVpnEnabled(enabled: Boolean) {
+    getUnencryptedPrefs().edit().putBoolean(LITE_VPN_ENABLED_KEY, enabled).apply()
+    mutableLiteVpnEnabled.value = enabled
   }
 
   private fun getUnencryptedPrefs(): SharedPreferences {

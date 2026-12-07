@@ -5,6 +5,9 @@
     <string name="log_in">Log in</string>
     <string name="log_out">Log out</string>
     <string name="lite_app_name" translatable="false">Tailscale Lite</string>
+    <string name="lite_vpn_switch">VPN connection</string>
+    <string name="lite_peer_list">Other devices\n%1$s</string>
+    <string name="lite_peer_row" translatable="false">%1$s  %2$s</string>
     <string name="lite_starting">Starting Tailscale…</string>
     <string name="lite_connecting">Connecting…</string>
     <string name="lite_approval_pending">Waiting for tailnet approval</string>

@@ -95,7 +95,7 @@ open class IPNService : VpnService(), libtailscale.IPNService {
   }
 
   private fun attachVpn(startBackend: Boolean): Int {
-    if (prepare(this) != null) return stopWithoutRestart()
+    if (!app.liteVpnEnabled.value || prepare(this) != null) return stopWithoutRestart()
     try {
       startForeground(
           UninitializedApp.STATUS_NOTIFICATION_ID,
